@@ -7,10 +7,12 @@ phone by an on-device AI model.
 - Package: `com.boat.dashcamcompanion`
 - minSdk 26 (Android 8.0), targetSdk / compileSdk 34
 - Build: Android Studio with JDK 17
-- Tested with: boAt Dashcam F1 Pro (Novatek-based camera)
+- Tested with: boAt Dashcam F1 Pro (Novatek-based camera — Novatek is the chip maker whose firmware defines the camera's command API)
 
 > **Status: internal development build. Do not distribute outside boAt** until the pothole model's
 > source and licence are settled (see [section 9](#9-third-party-code-data-and-licences)).
+> Licence owner: Suma K. Target: settle the model licence (YOLO-Pothole-Mapping weights, no licence
+> stated) and the Ultralytics AGPL-3.0 question with legal before any build is shared outside boAt.
 > Pothole detection is experimental (see
 > [4.4 Pothole detection – current results](#44-pothole-detection--current-results)).
 > Developer notes and speed measurements are in [POTHOLE_DETECTION.md](POTHOLE_DETECTION.md).
@@ -99,6 +101,10 @@ command. The app does not confirm that a setting change was actually applied: th
 read-back (3014) can stay stale for a while, so the app relies on the `Status` answer (as the
 official boAt app does).
 
+The camera firmware has no command authentication (anyone on the camera's Wi-Fi can send commands,
+including format and factory reset). This is a limitation of the camera, not the app; changing the
+default Wi-Fi password is the only protection.
+
 ### 2.3 Network and data leaving the phone
 
 - The app binds to the dashcam's Wi-Fi to reach the camera. That Wi-Fi has no internet.
@@ -109,9 +115,9 @@ official boAt app does).
 | Data sent | To | When |
 |---|---|---|
 | Phone number / email, OTP, tokens | boAt Unified App API | Login, profile, account deletion |
-| Pothole GPS coordinates | `nominatim.openstreetmap.org` (address lookup) | When a pothole report is opened and the pothole has no saved place name (always the case without `places.db`) |
+| Pothole GPS coordinates | `nominatim.openstreetmap.org` (address lookup) | When a pothole report is opened and the pothole has no saved place name (always the case without `places.db`, the offline place-name database — see section 5) |
 | Map area being viewed | OpenStreetMap tile servers | When the pothole map is open and tiles are not cached |
-| Pothole photos (full frame preferred) | **Google Gemini** (default) or a local Ollama server | Optional vision check – see 4.5 |
+| Pothole photos (full frame preferred) | **Google Gemini** (default) or a local Ollama server | Optional vision check; to Google only on request unless automatic upload is switched on – see 4.5 |
 
 ---
 
@@ -130,7 +136,7 @@ All code is under `app/src/main/java/com/boat/dashcamcompanion/`.
 | `record/` | `Mp4Recorder`, `Mp4Clips`, `ClipExporter` (cut clips without re-encoding), `PhoneStorage` (save to gallery) |
 | `vision/` | `VisionVerifier` – optional second check of pothole photos (see 4.5) |
 | `geo/` | `OfflineGeocoder` – road/area/city names offline from `assets/places.db` |
-| `net/` | `InternetConnection` |
+| `net/` | `InternetConnection`, `LogRedact` (masks secrets in logs) |
 | `data/` | `AppStores` – saved dashcams |
 | `ui/` | Compose screens: onboarding, home, add device, live view, recordings, clip editor, dashcam settings, potholes, map, video test, popups, theme |
 
@@ -144,10 +150,10 @@ All code is under `app/src/main/java/com/boat/dashcamcompanion/`.
 |---|---|
 | Model shipped | YOLO11n, single class `pothole` – third-party model "YOLO-Pothole-Mapping" (GitHub: Abhishek7281), not trained by boAt |
 | Files used | `app/src/main/assets/pothole_int8.tflite` (default, ~3 MB) and `pothole_fp32.tflite` (~10 MB). To try FP32, turn off **Use INT8 model** in Video Test. |
-| Other files in `assets/` | Older and experimental models, not used by the app. They make the app ~81 MB larger and are to be moved out. |
+| Other models | Older and experimental models are kept in `models_archive/` in the project root. They are not used by the app or packaged in the APK. |
 | Input | 640 × 640 (read from the model file) |
-| Runtime | TensorFlow Lite / LiteRT on the phone, CPU (4 threads); no internet needed |
-| Speed | ~490 ms per check on an OPPO test phone (~2 checks per second) |
+| Runtime | TensorFlow Lite (now called LiteRT) on the phone, CPU (4 threads); no internet needed |
+| Speed | Runs on any phone with Android 8.0 or newer. Speed depends on the phone's processor; measured examples: ~490 ms per check (about 2 per second) on an OPPO test phone, ~246 ms (about 4 per second) on a vivo V2334. Slower phones check fewer frames, so they may miss more potholes at high speed. |
 
 boAt's own fine-tuned versions are not shipped.
 
@@ -189,8 +195,9 @@ Each new or fine-tuned model needs its own alert limit, taken from its F1-confid
 - **Storage:** per drive, `potholes.json`, a CSV and a photo per pothole, in the app's storage.
 
 Limitations: a pothole confirmed once is used for warnings (no expiry or "not a pothole"
-feedback yet). Potholes saved from Video Test with a GPS switch on (off by default) can appear in
-real driving warnings.
+feedback yet). Only potholes from live dashcam drives are used for advance warnings and repeat
+sightings; ones from Video Test or the [PC test stream](POTHOLE_DETECTION.md#testing-without-a-road) are saved but never used
+(`detect/CaptureSource.kt`).
 
 ### 4.4 Pothole detection – current results
 
@@ -202,20 +209,34 @@ with the rules in 4.2. These are the default settings.
 |---|---|---|---|---|
 | 95 | 61 | 59 | 61.7 % | 60.9 % |
 
-About 39 % of alerts were false.
+About 39 % of alerts were false. Because about 4 in 10 alerts are false, warnings from a single
+sighting are an open risk; see section 10 (warn only after a second sighting or a positive vision
+check).
 
-Tried without improvement (figures not recorded here): INT8 vs FP32, input size 800, NMS 0.7,
-other score limits, confirmation rules, road-area and frame-quality changes, GPU, threads.
-Fine-tuning on our own small set of dashcam videos increased false alerts.
+Informal tests, figures not recorded:
+- INT8 vs FP32
+- input size 800
+- NMS 0.7
+- other score limits
+- confirmation rules
+- road-area and frame-quality changes
+- GPU
+- threads
+- fine-tuning on our own small set of dashcam videos (increased false alerts)
+
+None of these showed an improvement.
 
 ### 4.5 Vision check (optional)
 
-`VisionVerifier` sends each new pothole photo (the full frame is preferred) to a vision model for a
+`VisionVerifier` can send pothole photos (the full frame is preferred) to a vision model for a
 second opinion: damage type, size, description, or "not road damage".
 - **Providers:** Google Gemini (default) or a local Ollama server on the office network.
-- **Trigger:** nothing is sent until a Gemini key is entered in the app's settings. After that,
-  new pothole photos are checked **automatically**. The settings screen says this.
-  If Ollama is selected instead, no key is needed: photos go to the configured server automatically.
+- **Gemini, on request:** with a Gemini key entered, photos are sent when the user taps a check
+  button in Potholes found or in a pothole report.
+- **Gemini, automatic upload: off by default**, even after a key is entered. The user must switch on
+  "Upload each new pothole photo to Google automatically" in Potholes found → Settings. The
+  automatic setting of earlier app versions is ignored, so it is off after an update too.
+- **Ollama:** if selected, no key is needed and new photos go to the configured server automatically.
 - Photos may show other vehicles, people and number plates, and are linked to GPS positions.
 
 ---
@@ -272,15 +293,15 @@ Useful Logcat tags: `DashcamControl`, `DashcamSettings`, `RtspH264Client` (strea
 
 ## 8. Known limitations
 
-- Misses small and far-away potholes; the live stream is about 960 × 544 (to be measured).
+- Misses small and far-away potholes; the live stream is about 960 × 544.
 - False alerts on manholes, speed breakers, road patches, shadows and wet patches.
 - No vehicle-path (driving lane) check beyond the road-area crop.
 - Pothole history is stored as JSON/CSV files, not a database.
 - No on-screen warning when detection stops working (see 2.1).
 - Tested with the F1 Pro dashcam and a few phones only.
-- Security, to fix before release: the app writes camera replies to Logcat, including the camera's
-  Wi-Fi password; login tokens and the Gemini key are in ordinary app preferences and are not
-  excluded from Android backup.
+- Security, to fix before release: login tokens and the Gemini key are in ordinary app preferences
+  and are not excluded from Android backup. (Passwords, tokens and keys are masked in Logcat by
+  `net/LogRedact.kt`; use it for any new log line that prints a request or reply.)
 - Camera commands use plain HTTP and the app sends no login with them, so change the default Wi-Fi
   password.
 
@@ -303,11 +324,16 @@ Useful Logcat tags: `DashcamControl`, `DashcamSettings`, `RtspH264Client` (strea
 
 - Which pothole model ships, its licence, and **provisional release targets** (for example:
   detection rate ≥ 75 % and alert accuracy ≥ 80 % on videos not used for training).
-- Vision check: default provider and whether automatic upload stays on.
-- Remove unused models from `assets/` and unused detector classes.
-- Warn only after a second sighting or a positive vision check; keep Video Test potholes out of
-  live warnings.
+- Vision check: default provider.
+- Warn only after a second sighting or a positive vision check.
 - Move pothole history to Room; add expiry and "not a pothole" feedback.
 - Raise targetSdk to the Play Store's current requirement (API 36) before publishing.
 - Whether analysing SD-card recordings after a drive finds more potholes than the live stream
   (compare footage first).
+- Show an on-screen "detection not working" warning using the existing DetectionStats (M3).
+- Bring the detection settings back into one settings file; they are currently spread over five
+  files (M2).
+- Vision check privacy: blur faces and number plates before upload, confirm Gemini's data
+  retention, and get privacy approval before release (M5).
+- Test on low-end, mid-range and high-end phones and record the speed for each.
+- Measure the live stream resolution.
