@@ -209,9 +209,8 @@ with the rules in 4.2. These are the default settings.
 |---|---|---|---|---|
 | 95 | 61 | 59 | 61.7 % | 60.9 % |
 
-About 39 % of alerts were false. Because about 4 in 10 alerts are false, warnings from a single
-sighting are an open risk; see section 10 (warn only after a second sighting or a positive vision
-check).
+About 39 % (4 in 10) of alerts were false, so warnings from a single sighting are an open risk; see
+section 10.
 
 Informal tests, figures not recorded:
 - INT8 vs FP32
