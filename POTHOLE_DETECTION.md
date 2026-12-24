@@ -1,7 +1,9 @@
 # Pothole detection – developer notes
 
 On-device pothole detection on the dashcam's live RTSP stream (boAt Hive F1 Pro), using a
-fine-tuned YOLO11n model running with LiteRT (TensorFlow Lite) on the phone.
+YOLO11n model running with LiteRT (TensorFlow Lite) on the phone. The shipped model is the
+third-party YOLO-Pothole-Mapping model (GitHub: Abhishek7281), not trained by boAt; our own
+fine-tuned versions are not shipped.
 
 ## Pipeline
 
@@ -54,7 +56,7 @@ Same test frame: PC `best.pt` 0.818, PC `.tflite` 0.817, phone 0.817 (full frame
 
 ## Known limitations
 
-- Model trained on one 24-minute drive (486 labelled frames, city roads, 1080p SD-card video).
+- Our fine-tuned model (not shipped) was trained on one 24-minute drive (486 labelled frames, city roads, 1080p SD-card video).
   Live stream is 960×544 with a text overlay; recall is lower on unpaved, water-filled and
   distant potholes. Retraining with live-stream recordings and RDD2022 India is in progress.
 - Filming a screen or projector with the dashcam is not a valid accuracy test (tint, blur,
@@ -68,5 +70,5 @@ Same test frame: PC `best.pt` 0.818, PC `.tflite` 0.817, phone 0.817 (full frame
   MIT License, © 2026 Gaurav Sen – frame decoding approach, `FrameQualityEvaluator`, burst
   confirmation, de-duplication rules. Credited in each adapted file.
 - **Ultralytics YOLO** models are AGPL-3.0 unless an Enterprise licence is obtained – licensing for
-  commercial use of the fine-tuned model must be confirmed.
+  commercial use must be confirmed. The shipped YOLO-Pothole-Mapping weights state no licence.
 - **RDD2022** dataset (if used for training): CC BY / CC BY-SA 4.0 – attribution required.

@@ -60,6 +60,14 @@ class FrameDetectionLoop(
     private val _detections = MutableStateFlow<List<Detection>>(emptyList())
     val detections: StateFlow<List<Detection>> = _detections
 
+    /** The exact frame that was analysed, with its boxes (strip coordinates), for a synchronised view. */
+    data class Hit(val frame: android.graphics.Bitmap, val boxes: List<Detection>, val atMs: Long)
+    private val _lastHit = MutableStateFlow<Hit?>(null)
+    val lastHit: StateFlow<Hit?> = _lastHit
+
+    /** Optional: gets every analysed road strip (e.g. to read the GPS text burned into dashcam video). */
+    @Volatile var frameTap: ((android.graphics.Bitmap) -> Unit)? = null
+
     private val _stats = MutableStateFlow(DetectionStats())
     val stats: StateFlow<DetectionStats> = _stats
 
@@ -187,6 +195,7 @@ class FrameDetectionLoop(
                 // When the picture was taken - used for the pothole's GPS position, because a slow
                 // detector (Gemini: seconds) answers when the vehicle has already moved on.
                 val capturedAtMs = System.currentTimeMillis()
+                if (strip != null) frameTap?.let { tap -> try { tap(strip) } catch (_: Exception) {} }
                 if (strip != null) {
                     val inferenceStart = SystemClock.elapsedRealtime()
                     val (quality, raw) = withContext(Dispatchers.Default) {
@@ -226,12 +235,23 @@ class FrameDetectionLoop(
                             confirmedBoxes + strong.filter { s -> confirmedBoxes.none { c -> overlap(c, s) } }
                         } else confirmedBoxes
                         _detections.value = shown.map { it.toFullFrame() }
-                        if (shown.isNotEmpty() && eventLog != null) {
+                        if (shown.isNotEmpty()) {
+                            // small copy of the analysed frame: the boxes sit exactly on the pothole here
+                            val w = 480
+                            val h = (strip.height * w / strip.width.toFloat()).toInt().coerceAtLeast(1)
+                            val snap = android.graphics.Bitmap.createScaledBitmap(strip, w, h, true)
+                            _lastHit.value = Hit(snap, shown, capturedAtMs)
+                        }
+                        // Only CLEAR potholes are counted and alerted (notification, voice, log). Weaker
+                        // boxes - often general road damage (cracks, patches, rough surface) - are
+                        // still drawn on the video, in amber, but don't count.
+                        val toLog = shown.filter { it.confidence >= LOG_MIN_CONFIDENCE }
+                        if (toLog.isNotEmpty() && eventLog != null) {
                             // Log in the background (saving photos waits for the next frame) so the
                             // next check starts right away; the strip is copied because it is reused.
                             val stripCopy = strip.copy(Bitmap.Config.ARGB_8888, false)
                             logScope.launch {
-                                try { eventLog.onConfirmed(shown, stripCopy, quality, fullFrame, capturedAtMs) }
+                                try { eventLog.onConfirmed(toLog, stripCopy, quality, fullFrame, capturedAtMs) }
                                 finally { stripCopy.recycle() }
                             }
                         }
@@ -295,6 +315,8 @@ class FrameDetectionLoop(
         const val FAST_MIN_CONFIDENCE = 0.55f
         /** Below FAST_KMH a detection at least this confident is accepted without confirmation. */
         const val STRONG_CONFIDENCE = 0.65f
+        /** Potholes below this confidence are shown (amber) but not counted or alerted. */
+        const val LOG_MIN_CONFIDENCE = 0.50f
         const val TAG = "FrameDetectionLoop"
         /** Each capture waits up to 1 s, so this is ~5 s without decoder frames. */
         const val DECODER_FAILURES_BEFORE_FALLBACK = 5
