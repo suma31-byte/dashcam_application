@@ -72,7 +72,7 @@ Rules:
   phones check fewer frames instead of building a queue.
 - A failed frame or inference error is skipped and logged, and the live video keeps playing.
   **Limitation:** the screen does not yet show when detection has stopped working, so a broken
-  detector looks the same as a clear road.
+  detector looks the same as a clear road (tracked as an open decision, see section 10).
 
 ### 2.2 Dashcam connection and control
 
@@ -130,10 +130,10 @@ All code is under `app/src/main/java/com/boat/dashcamcompanion/`.
 | `account/` | `BoatAuth` – OTP login, tokens, refresh, profile, delete account |
 | `dashcam/` | `DashcamApi` (HTTP commands, file list, downloads), `DashcamControl` (record, mic, photo, SD, reset, GPS/collision socket), `DashcamSettingsSync` (resolution etc.), `DashcamWifiConnect`, `DashcamBluetooth` |
 | `wifi/` | Wi-Fi helpers used to find and join the dashcam hotspot |
-| `stream/` | `RtspH264Client`, `AnalysisFrameDecoder` (frames for detection), `BackgroundSurfaceSink`, `VideoFileFrameSource` (video test), `YuvToBitmap` |
-| `detect/` | `FrameDetectionLoop`, `TflitePotholeDetector`, `PotholeConfirmer`, `PotholeEventLog`, `PotholeJson`, `FrameQuality`, `LowLightEnhancer`, `Detection`, `FrameSource` |
+| `stream/` | `RtspH264Client`, `AnalysisFrameDecoder` (frames for detection), `BackgroundSurfaceSink`, `VideoFileFrameSource` (video test), `YuvToBitmap`, `RtpTimestampScheduler`, `StreamCandidates`, `YiZhiHandshake`, `H264Utils`, `SdpParser` |
+| `detect/` | `FrameDetectionLoop`, `TflitePotholeDetector`, `PotholeDetector` (detector interface), `PotholeConfirmer`, `PotholeEventLog`, `PotholeJson`, `FrameQuality`, `LowLightEnhancer`, `Detection`, `FrameSource`, `CaptureSource` (marks which source a sighting came from — see 4.3) |
 | `drive/` | `DriveService` (foreground service), `LocationTracker`, `VideoGpsReader`, `KnownPotholes`, `AdvanceWarnings`, `PotholeAlerts`, `VoiceAlerts`, `AlertSettings`, `TripRecorder` |
-| `record/` | `Mp4Recorder`, `Mp4Clips`, `ClipExporter` (cut clips without re-encoding), `PhoneStorage` (save to gallery) |
+| `record/` | `Mp4Recorder`, `Mp4Clips`, `ClipExporter` (cut clips without re-encoding), `PhoneStorage` (save to gallery), `RecordFormat`, `GpsLogger`, `StreamRecorder` |
 | `vision/` | `VisionVerifier` – optional second check of pothole photos (see 4.5) |
 | `geo/` | `OfflineGeocoder` – road/area/city names offline from `assets/places.db` |
 | `net/` | `InternetConnection`, `LogRedact` (masks secrets in logs) |
@@ -153,7 +153,7 @@ All code is under `app/src/main/java/com/boat/dashcamcompanion/`.
 | Other models | Older and experimental models are kept in `models_archive/` in the project root. They are not used by the app or packaged in the APK. |
 | Input | 640 × 640 (read from the model file) |
 | Runtime | TensorFlow Lite (now called LiteRT) on the phone, CPU (4 threads); no internet needed |
-| Speed | Runs on any phone with Android 8.0 or newer. Speed depends on the phone's processor; measured examples: ~490 ms per check (about 2 per second) on an OPPO test phone, ~246 ms (about 4 per second) on a vivo V2334. Slower phones check fewer frames, so they may miss more potholes at high speed. |
+| Speed | Requires Android 8.0+ (minSdk 26); actual speed depends on the phone's processor and has only been measured on a few test devices (see section 8). Measured examples: ~490 ms per check (about 2 per second) on an OPPO test phone, ~246 ms (about 4 per second) on a vivo V2334. Slower phones check fewer frames, so they may miss more potholes at high speed. |
 
 boAt's own fine-tuned versions are not shipped.
 
@@ -166,14 +166,17 @@ centre) in the previous checks. A pothole is **confirmed** and alerted when:
 
 Only confirmed boxes are drawn on screen (red).
 
-| Setting | Where | Value |
-|---|---|---|
-| Lowest score / box merge (NMS) | `detect/TflitePotholeDetector.kt` (`confThreshold`, `iouThreshold`) | 0.25 / 0.45 |
-| Alert limit | `detect/FrameDetectionLoop.kt` `LOG_MIN_CONFIDENCE`, `ui/DetectionOverlay.kt` `ALERT_CONFIDENCE` | 0.50 |
-| Instant / high-speed limit | `detect/FrameDetectionLoop.kt` `STRONG_CONFIDENCE`, `FAST_MIN_CONFIDENCE` | 0.65 / 0.55 |
-| Confirmation | `detect/PotholeConfirmer.kt` `minHits`, `windowSize` | 2 of 3 |
-| Road area checked | `detect/Detection.kt` `TOP_FRACTION` (tested by `RoadBandTest`) | frame below 600/1080 |
-| Check interval (minimum) | `detect/FrameDetectionLoop.kt` `intervalMs` | 250 ms |
+| Setting | Value |
+|---|---|
+| Lowest score / box merge (NMS) | 0.25 / 0.45 |
+| Alert limit | 0.50 |
+| Instant / high-speed limit | 0.65 / 0.55 |
+| Confirmation | 2 of 3 |
+| Road area checked | bottom strip of the frame, from row 600 down to row 1080 of a 1080-row frame (tested by `RoadBandTest`) |
+| Check interval (minimum) | 250 ms |
+
+Exact constants and file locations for these settings are kept in `POTHOLE_DETECTION.md` (developer
+notes), not duplicated here.
 
 Each new or fine-tuned model needs its own alert limit, taken from its F1-confidence curve.
 
@@ -212,7 +215,8 @@ with the rules in 4.2. These are the default settings.
 About 39 % (4 in 10) of alerts were false, so warnings from a single sighting are an open risk; see
 section 10.
 
-Informal tests, figures not recorded:
+**Alternatives tried (informal exploration, not a decision record — no figures were kept for any of
+these):**
 - INT8 vs FP32
 - input size 800
 - NMS 0.7
@@ -221,22 +225,27 @@ Informal tests, figures not recorded:
 - road-area and frame-quality changes
 - GPU
 - threads
-- fine-tuning on our own small set of dashcam videos (increased false alerts)
+- fine-tuning on our own small set of dashcam videos (reported to increase false alerts, not
+  measured)
 
-None of these showed an improvement.
+None were recorded as an improvement.
 
 ### 4.5 Vision check (optional)
 
 `VisionVerifier` can send pothole photos (the full frame is preferred) to a vision model for a
 second opinion: damage type, size, description, or "not road damage".
-- **Providers:** Google Gemini (default) or a local Ollama server on the office network.
+- **Providers:** Google Gemini (default, production) or a local Ollama server on the office network
+  (internal testing only — not a production option, see below).
 - **Gemini, on request:** with a Gemini key entered, photos are sent when the user taps a check
   button in Potholes found or in a pothole report.
 - **Gemini, automatic upload: off by default**, even after a key is entered. The user must switch on
   "Upload each new pothole photo to Google automatically" in Potholes found → Settings. The
   automatic setting of earlier app versions is ignored, so it is off after an update too.
-- **Ollama:** if selected, no key is needed and new photos go to the configured server automatically.
-- Photos may show other vehicles, people and number plates, and are linked to GPS positions.
+- **Ollama:** an internal engineering convenience for testing on the office network, not intended
+  for production or end-user builds. If selected, no key is needed and new photos go to the
+  configured server automatically.
+- Photos may show other vehicles, people and number plates, and are linked to GPS positions
+  (privacy review tracked in section 10).
 
 ---
 
@@ -293,11 +302,20 @@ Useful Logcat tags: `DashcamControl`, `DashcamSettings`, `RtspH264Client` (strea
 ## 8. Known limitations
 
 - Misses small and far-away potholes; the live stream is about 960 × 544.
-- False alerts on manholes, speed breakers, road patches, shadows and wet patches.
+- False alerts on manholes, speed breakers, road patches, shadows and wet patches (the release
+  targets in section 10 depend on reducing this).
 - No vehicle-path (driving lane) check beyond the road-area crop.
-- Pothole history is stored as JSON/CSV files, not a database.
-- No on-screen warning when detection stops working (see 2.1).
+- Pothole history is stored as JSON/CSV files, not a database (a Room migration is tracked in
+  section 10).
+- No on-screen warning when detection stops working (see 2.1; tracked in section 10).
 - Tested with the F1 Pro dashcam and a few phones only.
+- Battery/thermal: a drive runs continuous inference, GPS and a wake lock for as long as AI
+  detection is on, with no battery-level or thermal-throttling awareness. Decision: accept this for
+  now; revisit if real-world drives show excess battery drain or overheating. Owner: Suma K.
+- Privacy: opening a pothole report with no saved place name sends its GPS coordinate to
+  `nominatim.openstreetmap.org` automatically, with no separate opt-in (unlike the Gemini vision
+  check, see 4.5). Decision: accept this for now; revisit alongside the vision-check privacy review
+  in section 10. Owner: Suma K.
 - Security, to fix before release: login tokens and the Gemini key are in ordinary app preferences
   and are not excluded from Android backup. (Passwords, tokens and keys are masked in Logcat by
   `net/LogRedact.kt`; use it for any new log line that prints a request or reply.)
@@ -312,6 +330,7 @@ Useful Logcat tags: `DashcamControl`, `DashcamSettings`, `RtspH264Client` (strea
 |---|---|---|
 | [Ultralytics YOLO](https://github.com/ultralytics/ultralytics) (YOLO11n architecture, export) | AGPL-3.0 | A commercial release may need an Ultralytics Enterprise licence – **check with legal** |
 | [YOLO-Pothole-Mapping](https://github.com/Abhishek7281/YOLO-Pothole-Mapping) model weights | **No licence stated** | Internal testing only until usage rights are confirmed |
+| *(no formal alternatives evaluation)* | — | No other models or licences were formally evaluated before shipping this one; it was the model already available and working when pothole detection was added. The licence gap above is being resolved with legal, not retroactively justified by an alternatives study. |
 | [pothole-reporter](https://github.com/coding-parrot/pothole-reporter) by Gaurav Sen – frame capture, frame quality check, multi-frame confirmation, de-duplication; ideas for the foreground service and report layout | MIT | See `THIRD_PARTY_NOTICES.txt` |
 | [OpenStreetMap](https://www.openstreetmap.org/copyright) data (`places.db`, map) | ODbL | Attribution required |
 | [osmdroid](https://github.com/osmdroid/osmdroid) (map view) | Apache-2.0 | |
@@ -322,17 +341,22 @@ Useful Logcat tags: `DashcamControl`, `DashcamSettings`, `RtspH264Client` (strea
 ## 10. Open decisions
 
 - Which pothole model ships, its licence, and **provisional release targets** (for example:
-  detection rate ≥ 75 % and alert accuracy ≥ 80 % on videos not used for training).
+  detection rate ≥ 75 % and alert accuracy ≥ 80 % on videos not used for training). These targets
+  are aspirational against the current measured 61.7 % / 60.9 % (section 4.4); reaching them will
+  likely need a different training set or model, not just threshold tuning. Owner: Suma K.
 - Vision check: default provider.
 - Warn only after a second sighting or a positive vision check.
 - Move pothole history to Room; add expiry and "not a pothole" feedback.
 - Raise targetSdk to the Play Store's current requirement (API 36) before publishing.
 - Whether analysing SD-card recordings after a drive finds more potholes than the live stream
   (compare footage first).
-- Show an on-screen "detection not working" warning using the existing DetectionStats (M3).
+- Show an on-screen "detection not working" warning, using the frame-rate/inference-time stats
+  (`DetectionStats`) already computed in `FrameDetectionLoop`.
 - Bring the detection settings back into one settings file; they are currently spread over five
-  files (M2).
+  files.
 - Vision check privacy: blur faces and number plates before upload, confirm Gemini's data
-  retention, and get privacy approval before release (M5).
+  retention, and get privacy approval before release.
+- Exclude login tokens and the Gemini key from Android backup, and move them out of plain app
+  preferences (see section 8).
 - Test on low-end, mid-range and high-end phones and record the speed for each.
 - Measure the live stream resolution.
