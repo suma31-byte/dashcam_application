@@ -130,7 +130,7 @@ All code is under `app/src/main/java/com/boat/dashcamcompanion/`.
 | `account/` | `BoatAuth` – OTP login, tokens, refresh, profile, delete account |
 | `dashcam/` | `DashcamApi` (HTTP commands, file list, downloads), `DashcamControl` (record, mic, photo, SD, reset, GPS/collision socket), `DashcamSettingsSync` (resolution etc.), `DashcamWifiConnect`, `DashcamBluetooth` |
 | `wifi/` | Wi-Fi helpers used to find and join the dashcam hotspot |
-| `stream/` | `RtspH264Client`, `AnalysisFrameDecoder` (frames for detection), `BackgroundSurfaceSink`, `VideoFileFrameSource` (video test), `YuvToBitmap`, `RtpTimestampScheduler`, `StreamCandidates`, `YiZhiHandshake`, `H264Utils`, `SdpParser` |
+| `stream/` | `RtspH264Client`, `AnalysisFrameDecoder` (frames for detection), `BackgroundSurfaceSink`, `VideoFileFrameSource` (video test), `YuvToBitmap`, `RtpTimestampScheduler`, `StreamCandidates` / `YiZhiHandshake` (camera start-up and stream address discovery; not authentication), `H264Utils`, `SdpParser` |
 | `detect/` | `FrameDetectionLoop`, `TflitePotholeDetector`, `PotholeDetector` (detector interface), `PotholeConfirmer`, `PotholeEventLog`, `PotholeJson`, `FrameQuality`, `LowLightEnhancer`, `Detection`, `FrameSource`, `CaptureSource` (marks which source a sighting came from — see 4.3) |
 | `drive/` | `DriveService` (foreground service), `LocationTracker`, `VideoGpsReader`, `KnownPotholes`, `AdvanceWarnings`, `PotholeAlerts`, `VoiceAlerts`, `AlertSettings`, `TripRecorder` |
 | `record/` | `Mp4Recorder`, `Mp4Clips`, `ClipExporter` (cut clips without re-encoding), `PhoneStorage` (save to gallery), `RecordFormat`, `GpsLogger`, `StreamRecorder` |
@@ -175,9 +175,6 @@ Only confirmed boxes are drawn on screen (red).
 | Road area checked | bottom strip of the frame, from row 600 down to row 1080 of a 1080-row frame (tested by `RoadBandTest`) |
 | Check interval (minimum) | 250 ms |
 
-Exact constants and file locations for these settings are kept in `POTHOLE_DETECTION.md` (developer
-notes), not duplicated here.
-
 Each new or fine-tuned model needs its own alert limit, taken from its F1-confidence curve.
 
 ### 4.3 Locations, de-duplication and warnings
@@ -212,6 +209,9 @@ with the rules in 4.2. These are the default settings.
 |---|---|---|---|---|
 | 95 | 61 | 59 | 61.7 % | 60.9 % |
 
+Detection rate = found / real potholes (recall). Alert accuracy = found / (found + false alerts)
+(precision).
+
 About 39 % (4 in 10) of alerts were false, so warnings from a single sighting are an open risk; see
 section 10.
 
@@ -237,7 +237,7 @@ second opinion: damage type, size, description, or "not road damage".
 - **Providers:** Google Gemini (default, production) or a local Ollama server on the office network
   (internal testing only — not a production option, see below).
 - **Gemini, on request:** with a Gemini key entered, photos are sent when the user taps a check
-  button in Potholes found or in a pothole report.
+  button in Potholes found (the pothole list screen) or in a pothole report.
 - **Gemini, automatic upload: off by default**, even after a key is entered. The user must switch on
   "Upload each new pothole photo to Google automatically" in Potholes found → Settings. The
   automatic setting of earlier app versions is ignored, so it is off after an update too.
@@ -295,13 +295,15 @@ Useful Logcat tags: `DashcamControl`, `DashcamSettings`, `RtspH264Client` (strea
 - **On a PC (same result every run):** `review_potholes.py` and `score_potholes.py` run the model
   with the app's rules and report true alerts, false alerts and missed potholes. They are not in
   this repository; they are kept in the team's `testing_model` folder.
+- Video Test = recorded video in the app; PC test stream = the app's live view fed from a PC (see
+  POTHOLE_DETECTION.md); review_potholes.py = offline scoring on a PC, not using the app.
 - Keep test videos separate from training videos.
 
 ---
 
 ## 8. Known limitations
 
-- Misses small and far-away potholes; the live stream is about 960 × 544.
+- Misses small and far-away potholes; the live stream is estimated at about 960 × 544 (see section 10).
 - False alerts on manholes, speed breakers, road patches, shadows and wet patches (the release
   targets in section 10 depend on reducing this).
 - No vehicle-path (driving lane) check beyond the road-area crop.
@@ -331,6 +333,7 @@ Useful Logcat tags: `DashcamControl`, `DashcamSettings`, `RtspH264Client` (strea
 | [Ultralytics YOLO](https://github.com/ultralytics/ultralytics) (YOLO11n architecture, export) | AGPL-3.0 | A commercial release may need an Ultralytics Enterprise licence – **check with legal** |
 | [YOLO-Pothole-Mapping](https://github.com/Abhishek7281/YOLO-Pothole-Mapping) model weights | **No licence stated** | Internal testing only until usage rights are confirmed |
 | *(no formal alternatives evaluation)* | — | No other models or licences were formally evaluated before shipping this one; it was the model already available and working when pothole detection was added. The licence gap above is being resolved with legal, not retroactively justified by an alternatives study. |
+| RDD2022 India dataset (used only for in-house fine-tuning experiments, not shipped) | CC BY-SA 4.0 | Attribution needed if a model trained on it ships |
 | [pothole-reporter](https://github.com/coding-parrot/pothole-reporter) by Gaurav Sen – frame capture, frame quality check, multi-frame confirmation, de-duplication; ideas for the foreground service and report layout | MIT | See `THIRD_PARTY_NOTICES.txt` |
 | [OpenStreetMap](https://www.openstreetmap.org/copyright) data (`places.db`, map) | ODbL | Attribution required |
 | [osmdroid](https://github.com/osmdroid/osmdroid) (map view) | Apache-2.0 | |
@@ -350,8 +353,9 @@ Useful Logcat tags: `DashcamControl`, `DashcamSettings`, `RtspH264Client` (strea
 - Raise targetSdk to the Play Store's current requirement (API 36) before publishing.
 - Whether analysing SD-card recordings after a drive finds more potholes than the live stream
   (compare footage first).
-- Show an on-screen "detection not working" warning, using the frame-rate/inference-time stats
-  (`DetectionStats`) already computed in `FrameDetectionLoop`.
+- Warn by voice or in the drive notification when detection stops, so it also works with the
+  screen off, using the frame-rate/inference-time stats (`DetectionStats`) already computed in
+  `FrameDetectionLoop`.
 - Bring the detection settings back into one settings file; they are currently spread over five
   files.
 - Vision check privacy: blur faces and number plates before upload, confirm Gemini's data
@@ -360,3 +364,5 @@ Useful Logcat tags: `DashcamControl`, `DashcamSettings`, `RtspH264Client` (strea
   preferences (see section 8).
 - Test on low-end, mid-range and high-end phones and record the speed for each.
 - Measure the live stream resolution.
+- Hide the Ollama option in release builds and remove the internal IP from its hint.
+- Make release builds use the production server URL, never the dev fallback.
