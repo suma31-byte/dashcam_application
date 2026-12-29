@@ -348,7 +348,6 @@ Useful Logcat tags: `DashcamControl`, `DashcamSettings`, `RtspH264Client` (strea
 | [Ultralytics YOLO](https://github.com/ultralytics/ultralytics) (YOLO11n architecture, export) | AGPL-3.0 | A commercial release may need an Ultralytics Enterprise licence – **check with legal** |
 | [YOLO-Pothole-Mapping](https://github.com/Abhishek7281/YOLO-Pothole-Mapping) model weights | **No licence stated** | Internal testing only until usage rights are confirmed |
 | MediaPipe Model Maker (MobileNet-V2, trained on our dataset, not shipped) | Apache-2.0 | Evaluated as an alternative to the shipped model; lower detection rate (section 4.4) |
-| RDD2022 India dataset (used only for in-house fine-tuning experiments, not shipped) | CC BY-SA 4.0 | Attribution needed if a model trained on it ships |
 | [pothole-reporter](https://github.com/coding-parrot/pothole-reporter) by Gaurav Sen – frame capture, frame quality check, multi-frame confirmation, de-duplication; ideas for the foreground service and report layout | MIT | See `THIRD_PARTY_NOTICES.txt` |
 | [OpenStreetMap](https://www.openstreetmap.org/copyright) data (`places.db`, map) | ODbL | Attribution required |
 | [osmdroid](https://github.com/osmdroid/osmdroid) (map view) | Apache-2.0 | |

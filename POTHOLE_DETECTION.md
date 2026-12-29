@@ -73,4 +73,3 @@ Same test frame: PC `best.pt` 0.818, PC `.tflite` 0.817, phone 0.817 (full frame
   confirmation, de-duplication rules. Credited in each adapted file.
 - **Ultralytics YOLO** models are AGPL-3.0 unless an Enterprise licence is obtained – licensing for
   commercial use must be confirmed. The shipped YOLO-Pothole-Mapping weights state no licence.
-- **RDD2022** dataset (if used for training): CC BY-SA 4.0 – attribution required.
