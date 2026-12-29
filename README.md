@@ -15,6 +15,7 @@ phone by an on-device AI model.
 > stated) and the Ultralytics AGPL-3.0 question with legal before any build is shared outside boAt.
 > Pothole detection is experimental (see
 > [4.4 Pothole detection – current results](#44-pothole-detection--current-results)).
+> Pothole alerts are a driver aid, not a certified safety system; detection is not guaranteed.
 > Developer notes and speed measurements are in [POTHOLE_DETECTION.md](POTHOLE_DETECTION.md).
 
 ---
@@ -23,11 +24,12 @@ phone by an on-device AI model.
 
 | Area | What it does |
 |---|---|
-| Login (optional) | boAt account login with mobile or email OTP (boAt Unified App API) |
+| Login (optional) | boAt account login with mobile or email OTP (boAt Unified App API — boAt's shared account backend; its address is set by `boat.unifiedUrl`, see section 5) |
 | Add device | Finds the dashcam's Wi-Fi hotspot and connects to it from inside the app (Android 10+) |
+| Bluetooth status (optional) | Shows Bluetooth connection status on the home screen for dashcam models that also pair over Bluetooth; Wi-Fi still carries video and commands |
 | Live view | Plays the dashcam's live video with speed, GPS and pothole overlays, full screen and picture-in-picture |
 | Camera controls | Start/stop recording, take a photo, microphone on/off, switch front/rear camera |
-| Dashcam settings | Video resolution, loop recording, audio, G-sensor |
+| Dashcam settings | Video resolution, loop recording, audio, G-sensor (the dashcam's built-in motion sensor) |
 | SD card | List, download, delete and format the dashcam's SD card; storage used/free |
 | System | Firmware version, time sync with the phone, factory reset, Wi-Fi name and password |
 | Recordings | Phone recordings and dashcam SD files; cut a clip by start/end time; save to the phone's gallery |
@@ -35,7 +37,7 @@ phone by an on-device AI model.
 | Pothole alerts | Notification and voice ("Pothole ahead") for new potholes; advance warning for potholes known from earlier drives |
 | Collision alert | Popup when the dashcam reports an impact (G-sensor) |
 | Background drive | Detection keeps running with the screen off (foreground service) |
-| Video test | Runs pothole detection on a recorded video file, for testing |
+| Video Test | Runs pothole detection on a recorded video file, for testing |
 
 **What a "drive" is:** a drive starts when you switch on AI detection in Live View, and ends when
 you switch it off, leave Live View or the video stream stops. Each drive has its own pothole list, photos and trip numbers.
@@ -108,8 +110,8 @@ default Wi-Fi password is the only protection.
 ### 2.3 Network and data leaving the phone
 
 - The app binds to the dashcam's Wi-Fi to reach the camera. That Wi-Fi has no internet.
-- `InternetConnection` sends internet requests over a network that has internet access
-  (mobile data or another Wi-Fi), so they work while connected to the camera.
+- `InternetConnection` routes outbound requests over a network with internet access
+  (mobile data or another Wi-Fi), so they still work while the phone is connected to the camera's Wi-Fi.
 - A low-latency Wi-Fi lock is held during live view to reduce stream stalls.
 
 | Data sent | To | When |
@@ -117,7 +119,7 @@ default Wi-Fi password is the only protection.
 | Phone number / email, OTP, tokens | boAt Unified App API | Login, profile, account deletion |
 | Pothole GPS coordinates | `nominatim.openstreetmap.org` (address lookup) | When a pothole report is opened and the pothole has no saved place name (always the case without `places.db`, the offline place-name database — see section 5). Rate-limited to 1 request/second, results cached, with a descriptive User-Agent, per Nominatim's usage policy. |
 | Map area being viewed | OpenStreetMap tile servers | When the pothole map is open and tiles are not cached |
-| Pothole photo (cropped strip only, never the full frame) | **Google Gemini** (the only option in release builds) or a local Ollama server (debug builds only) | Optional vision check, gated by a one-time consent dialog – see 4.5 |
+| Pothole photo (cropped strip only, never the full frame) | **Google Gemini** (the only option in release builds) or a local Ollama server (a self-hosted LLM runner, debug builds only) | Optional vision check, gated by a one-time consent dialog – see 4.5 |
 
 ---
 
@@ -175,7 +177,7 @@ Only confirmed boxes are drawn on screen (red).
 | Road area checked | bottom 44% of the frame (rows 600–1080 of a 1080-row frame; the same fraction is used for any frame size, `RoadBand.TOP_FRACTION`, tested by `RoadBandTest`) |
 | Check interval (minimum) | 250 ms |
 
-Each new or fine-tuned model needs its own alert limit, taken from its F1-confidence curve.
+Each new or fine-tuned model needs its own alert limit, taken from its F1-confidence curve (the plot used to pick a model's score threshold).
 
 ### 4.3 Locations, de-duplication and warnings
 
@@ -219,16 +221,18 @@ Detection rate = found / real potholes (recall). Alert accuracy = found / (found
 About 39 % (4 in 10) of alerts were false, so warnings from a single sighting are an open risk; see
 section 8.
 
-**Informal experiment notes (non-normative, not a decision record — no figures were kept for any of
-these):**
-- INT8 vs FP32
-- input size 800
-- NMS 0.7
-- other score limits
-- confirmation rules
-- road-area and frame-quality changes
-- GPU
-- threads
+#### Alternatives considered
+
+Informal experiment notes (non-normative, not a decision record — no figures were kept for any of
+these):
+- INT8 vs FP32 — no clear improvement
+- input size 800 — no clear improvement
+- NMS 0.7 — no clear improvement
+- other score limits — no clear improvement
+- confirmation rules — no clear improvement
+- road-area and frame-quality changes — no clear improvement
+- GPU — no clear improvement
+- threads — no clear improvement
 - fine-tuning on our own small set of dashcam videos (reported to increase false alerts, not
   measured)
 - MediaPipe MobileNet-V2 (Apache-2.0), trained on our dataset: lower detection rate than the
@@ -268,9 +272,9 @@ to a vision model for a second opinion: damage type, size, description, or "not 
    boat.unifiedUrl=https://dev-unified-api.boat-lifestyle.com/v1
    ```
 3. Model files `pothole_int8.tflite` and `pothole_fp32.tflite` must be in `app/src/main/assets/`.
-4. Optional: `app/src/main/assets/places.db` for offline place names. It is not in this
-   repository; it is built from OpenStreetMap with `tools/build_place_db.py` — not in this
-   repository; ask the team for it. Without it, the app uses online address lookup (see 2.3).
+4. Optional: `app/src/main/assets/places.db` for offline place names, built from OpenStreetMap
+   with `tools/build_place_db.py`. It is not in this repository — ask the team for it. Without it,
+   the app uses online address lookup (see 2.3).
 5. Build → Rebuild Project, then run on a phone (Android 8.0+).
 6. Login is optional for using the dashcam features.
 7. Connect to the dashcam: Home → Add device, or join the camera's Wi-Fi (factory default password
@@ -322,6 +326,18 @@ Useful Logcat tags: `DashcamControl`, `DashcamSettings`, `RtspH264Client` (strea
   stale (section 2.2).
 - **Live stream resolution:** estimated at about 960 × 544, not directly measured – under
   investigation.
+- **Pothole storage not yet capped:** no size limit yet on stored potholes; revisit if storage or
+  matching speed becomes a problem.
+- **De-dup distances not yet validated:** the 12 m / 5 m matching distances (section 4.3) are not
+  yet checked against real GPS error.
+- **Background battery and heat use not measured:** battery and heat use during long background
+  drives (section 1) has not yet been measured.
+- **Future improvements:**
+  - Adapt detection resolution/rate to the phone's speed instead of silently dropping frames (section 2.1).
+  - Confirm camera setting changes were actually applied before showing them as applied (section 2.2).
+  - Merge same-drive pothole sightings by estimated distance instead of a fixed time window (section 4.3).
+  - Add an in-app safeguard (confirmation or cooldown) before sending format/factory-reset camera commands (section 2.2).
+  - Handle background drives on phones that aggressively kill background services (section 1).
 
 ---
 
