@@ -6,6 +6,7 @@ import android.util.Log
 import com.boat.dashcamcompanion.detect.CaptureSource
 import com.boat.dashcamcompanion.detect.PotholeEvent
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Advance warning for potholes that are ALREADY KNOWN (logged on earlier drives / earlier in this
@@ -128,8 +129,8 @@ object AdvanceWarnings {
         }
         nearest?.let { (k, d) ->
             val metres = when {
-                d >= 95 -> ((d / 50).toInt() * 50).coerceAtLeast(100)
-                else -> ((d / 10).toInt() * 10).coerceAtLeast(20)
+                d >= 95 -> ((d / 50).roundToInt() * 50).coerceAtLeast(100)
+                else -> ((d / 10).roundToInt() * 10).coerceAtLeast(20)
             }
             Log.i(TAG, "warning: pothole ${k.id} in ${d.toInt()} m")
             VoiceAlerts.sayAdvance(ctx, metres)

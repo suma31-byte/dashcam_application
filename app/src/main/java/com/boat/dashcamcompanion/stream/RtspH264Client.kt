@@ -163,6 +163,12 @@ class RtspH264Client(private val onStatus: (String) -> Unit) {
             postStatus("No H264 video track in SDP")
             return
         }
+        if (sdp.videoPayloadType == null) {
+            // Without it, video packets are recognised by channel 0 alone (see
+            // readInterleavedRtpLoop) - silently wrong for a camera that uses another channel.
+            Log.w(TAG, "SDP has no payload type on its m=video line, falling back to channel 0: ${
+                describeResp.body.lines().firstOrNull { it.trim().startsWith("m=video") }}")
+        }
 
         val aggregateUrl = SdpParser.resolveControlUrl(contentBase, sdp.aggregateControl)
         val trackUrl = SdpParser.resolveControlUrl(aggregateUrl, sdp.trackControl)
