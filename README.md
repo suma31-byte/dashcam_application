@@ -198,11 +198,17 @@ Each new or fine-tuned model needs its own alert limit, taken from its F1-confid
 - **Advance warning:** `AdvanceWarnings` speaks a warning when a known pothole is up to 150 m
   ahead, within 25° of the direction of travel, and was logged in the same direction; once per
   approach. A pothole logged more than 2 minutes earlier in the same drive also counts as known.
+- **Advance warning threshold (decided, A8):** a pothole is only used for advance warnings once it
+  has been seen on a second drive (`drivesSeen >= 2`), or the vision check confirmed it as road
+  damage (section 4.5) – not after a single, unchecked sighting (`KnownPotholes.eligibleForAdvanceWarning`,
+  `AdvanceWarnings`). Immediate, same-drive notification and voice alerts for a newly detected
+  pothole are unaffected. A pothole the vision check rejected as "not road damage" is still never
+  used for advance warnings, however many drives it was seen on.
 - **Storage:** per drive, `potholes.json`, a CSV and a photo per pothole, in the app's storage.
   Not yet bounded (no retention or size cap); deferred until usage data shows it's needed.
 
-Limitations: a pothole confirmed once is used for warnings (no expiry or "not a pothole"
-feedback yet). Only potholes from live dashcam drives are used for advance warnings and repeat
+Limitations: no expiry or "not a pothole" feedback yet once a pothole meets the advance-warning
+threshold above. Only potholes from live dashcam drives are used for advance warnings and repeat
 sightings; ones from Video Test (saved with `captureSource = "Video Test (bench test)"`) or the
 [PC test stream](POTHOLE_DETECTION.md#testing-without-a-road) are marked as test data and are
 always saved but never used for this, including from old Video Test folders (`detect/CaptureSource.kt`).
@@ -320,9 +326,6 @@ Useful Logcat tags: `DashcamControl`, `DashcamSettings`, `RtspH264Client` (strea
   stated licence; Ultralytics AGPL-3.0 question) – see section 9. Owner: Suma K.
 - **Release targets:** not yet set. Current measured detection rate / alert accuracy is 61.7 % /
   60.9 % (section 4.4); any release target needs a decision on an acceptable minimum.
-- **Advance warning after one sighting:** about 39 % of single-sighting alerts are false (section
-  4.4); whether to require a second sighting or a positive vision check before warning is pending a
-  manager decision.
 - **Camera settings "accepted" not verified:** the app treats the camera's `Status 0` answer as
   success but does not confirm the setting was actually applied, since the read-back (3014) can stay
   stale (section 2.2).

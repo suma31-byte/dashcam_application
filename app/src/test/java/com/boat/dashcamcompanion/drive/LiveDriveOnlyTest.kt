@@ -12,12 +12,16 @@ import java.io.File
 /** Only potholes from live drives may be known potholes or give advance warnings. */
 class LiveDriveOnlyTest {
 
-    private fun event(id: String, source: String, lat: Double? = 12.97, lon: Double? = 77.59, assessment: String? = null) =
-        PotholeEvent(
+    // drivesSeen = 2 by default: these tests check the capture-source rule, not the A8
+    // seen-twice-or-vision-confirmed rule (see AdvanceWarningThresholdTest).
+    private fun event(
+        id: String, source: String, lat: Double? = 12.97, lon: Double? = 77.59,
+        assessment: String? = null, drivesSeen: Int = 2
+    ) = PotholeEvent(
             id = 1, reportId = id, firstSeenMs = 1_000L, lastSeenMs = 1_000L,
             lat = lat, lon = lon, accuracyM = 5f, bearingDeg = 90f, speedMps = 10f,
             locationSource = "phone GPS", fixAgeMs = 0L, seenCount = 1, maxConfidence = 0.8f,
-            sizeClass = "medium", imageQuality = "good", assessment = assessment,
+            sizeClass = "medium", imageQuality = "good", assessment = assessment, drivesSeen = drivesSeen,
             snapshotFile = null, captureSource = source, videoOffsetMs = null, driveId = null, model = "test"
         )
 

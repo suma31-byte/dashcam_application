@@ -13,6 +13,10 @@ import kotlin.math.abs
  * can see it.
  *
  * Only potholes from live drives are used, never ones found in Video Test or the PC test stream.
+ * A pothole is eligible only once it has been seen on a second drive, or the vision check
+ * confirmed it as road damage (A8, [KnownPotholes.eligibleForAdvanceWarning]) - not after a
+ * single, unchecked sighting. This does not affect the immediate notification/voice alert for a
+ * newly detected pothole ([PotholeAlerts], [VoiceAlerts]).
  *
  * Rules (checked on every GPS fix during a trip):
  *  - vehicle moving (> 7 km/h) with a known heading,
@@ -54,8 +58,9 @@ object AdvanceWarnings {
             KnownPotholes.reload(context.applicationContext)
             synchronized(this) {
                 known.clear()
-                // skip potholes the vision model rejected as "not road damage"
-                KnownPotholes.all().filter { !it.rejected }.forEach { k ->
+                // seen on a second drive, or vision-confirmed as road damage (A8); skips potholes
+                // the vision model rejected as "not road damage" too
+                KnownPotholes.all().filter { it.eligibleForAdvanceWarning }.forEach { k ->
                     known += Known(k.reportId, k.lat, k.lon, k.heading, k.loggedMs)
                 }
             }
@@ -69,9 +74,14 @@ object AdvanceWarnings {
         synchronized(this) { active = false }
     }
 
-    /** New pothole logged during this drive: known from now on (warned about on the next pass). */
+    /**
+     * New pothole logged during this drive: known from now on (warned about on the next pass) if
+     * it already meets the advance-warning bar (A8) - a first-ever sighting does not, until a
+     * later drive or a vision check confirms it.
+     */
     fun onLogged(e: PotholeEvent) {
         if (!CaptureSource.isLiveDrive(e.captureSource) || e.lat == null || e.lon == null) return
+        if (!KnownPotholes.eligibleForAdvanceWarning(e)) return
         synchronized(this) {
             if (known.none { it.id == e.reportId }) known += Known(e.reportId, e.lat, e.lon, e.bearingDeg, e.firstSeenMs)
         }

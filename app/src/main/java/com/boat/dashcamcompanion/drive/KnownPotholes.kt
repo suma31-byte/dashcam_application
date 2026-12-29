@@ -4,6 +4,7 @@ import android.content.Context
 import android.location.Location
 import android.util.Log
 import com.boat.dashcamcompanion.detect.CaptureSource
+import com.boat.dashcamcompanion.detect.PotholeEvent
 import com.boat.dashcamcompanion.detect.PotholeJson
 import java.io.File
 import kotlin.math.abs
@@ -31,7 +32,9 @@ object KnownPotholes {
         val lon: Double,
         val heading: Float?,
         val loggedMs: Long,
-        val rejected: Boolean
+        val rejected: Boolean,
+        /** Seen on a second drive, or vision-confirmed as road damage: eligible for advance warnings (A8). */
+        val eligibleForAdvanceWarning: Boolean
     )
 
     @Volatile private var items: List<Known> = emptyList()
@@ -52,7 +55,19 @@ object KnownPotholes {
         val e = s.event
         if (!CaptureSource.isLiveDrive(e.captureSource) || e.lat == null || e.lon == null) null
         else Known(e.reportId, s.folder, e.id, e.lat, e.lon, e.bearingDeg, e.firstSeenMs,
-            rejected = e.assessment?.startsWith("undamaged") == true)
+            rejected = e.assessment?.startsWith("undamaged") == true,
+            eligibleForAdvanceWarning = eligibleForAdvanceWarning(e))
+    }
+
+    /**
+     * A8: a pothole is used for advance warnings only once it has been seen on a second drive, or
+     * the vision check confirmed it as road damage - not after a single, unchecked sighting (about
+     * 39 % of those are false, section 4.4). Immediate, same-drive alerts are unaffected.
+     */
+    internal fun eligibleForAdvanceWarning(e: PotholeEvent): Boolean {
+        val rejected = e.assessment?.startsWith("undamaged") == true
+        val confirmedDamage = e.assessment == "damaged"
+        return !rejected && (e.drivesSeen >= 2 || confirmedDamage)
     }
 
     fun all(): List<Known> = items
