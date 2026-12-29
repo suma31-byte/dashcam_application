@@ -309,6 +309,10 @@ class RtspH264Client(private val onStatus: (String) -> Unit) {
         var accessUnitCount = 0
         var lastStatsMs = android.os.SystemClock.elapsedRealtime()
         var lastAuCount = 0
+        // Once a packet is matched by payload type, its channel is locked in: a later packet on a
+        // DIFFERENT channel that happens to carry the same payload-type byte (e.g. an RTCP report)
+        // is then rejected instead of being accepted as video.
+        var videoChannel: Int? = null
 
         while (running) {
             val nowMs = android.os.SystemClock.elapsedRealtime()
@@ -350,12 +354,18 @@ class RtspH264Client(private val onStatus: (String) -> Unit) {
             }
             if (readCount < length || packet.size < 12) continue
             val payloadType = packet[1].toInt() and 0x7F
-            val isVideo = if (videoPayloadType != null) payloadType == videoPayloadType else channel == 0
+            val isVideo = when {
+                videoPayloadType != null -> payloadType == videoPayloadType && (videoChannel == null || channel == videoChannel)
+                else -> channel == 0
+            }
             if (!isVideo) { // audio, RTCP reports, anything else
                 otherChannelPackets++
                 continue
             }
-            if (packetCount == 0) Log.i(TAG, "video arrives on interleaved channel $channel, payload type $payloadType")
+            if (packetCount == 0) {
+                videoChannel = channel
+                Log.i(TAG, "video arrives on interleaved channel $channel, payload type $payloadType")
+            }
             packetCount++
 
             val vpxcc = packet[0].toInt() and 0xFF

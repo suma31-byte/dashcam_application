@@ -66,10 +66,12 @@ fun ConnectScreen(
     // The Wi-Fi name is hidden by Android until Location is granted, but the gateway address
     // is not, so a link with a gateway still counts as connected.
     val wifiLinked = linkInfo.ssid != null || linkInfo.gatewayIp != null
+    // Without the SSID we cannot tell whether this is the dashcam's network or some other
+    // Wi-Fi, so it does not count as a confirmed match - only an actual name match does.
     val looksLikeCamera = linkInfo.ssid?.let { ssid ->
         val lower = ssid.lowercase()
         lower.contains("dashcam") || lower.contains("hive") || lower.contains("boat") || lower.contains("cam")
-    } ?: (linkInfo.gatewayIp != null)
+    } ?: false
 
     Column(
         modifier = Modifier

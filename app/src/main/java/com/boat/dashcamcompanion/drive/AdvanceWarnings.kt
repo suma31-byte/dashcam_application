@@ -43,28 +43,38 @@ object AdvanceWarnings {
     private val announced = mutableMapOf<String, Long>()   // id -> time of last warning
     private var appContext: Context? = null
     private var active = false
+    /** Bumped on every start(): lets a reload thread tell whether it is still the current one. */
+    private var reloadGeneration = 0
     private val listener: (Location) -> Unit = { onFix(it) }
     private var lastDiagMs = 0L
 
     /** Called when a trip starts: loads every saved pothole with a GPS position. */
     fun start(context: Context) {
+        val myGeneration: Int
         synchronized(this) {
             if (active) return
             active = true
             appContext = context.applicationContext
             announced.clear()
+            myGeneration = ++reloadGeneration
         }
         Thread {
             KnownPotholes.reload(context.applicationContext)
-            synchronized(this) {
-                known.clear()
-                // seen on a second drive, or vision-confirmed as road damage (A8); skips potholes
-                // the vision model rejected as "not road damage" too
-                KnownPotholes.all().filter { it.eligibleForAdvanceWarning }.forEach { k ->
-                    known += Known(k.reportId, k.lat, k.lon, k.heading, k.loggedMs)
+            // Stale if the trip was stopped, or another start() ran, while this reload was in
+            // flight: skip writing so it can't clobber a newer (or since-stopped) state.
+            val updated = synchronized(this) {
+                if (!active || myGeneration != reloadGeneration) false
+                else {
+                    known.clear()
+                    // seen on a second drive, or vision-confirmed as road damage (A8); skips
+                    // potholes the vision model rejected as "not road damage" too
+                    KnownPotholes.all().filter { it.eligibleForAdvanceWarning }.forEach { k ->
+                        known += Known(k.reportId, k.lat, k.lon, k.heading, k.loggedMs)
+                    }
+                    true
                 }
             }
-            Log.i(TAG, "advance warnings on: ${known.size} known potholes")
+            if (updated) Log.i(TAG, "advance warnings on: ${known.size} known potholes")
         }.start()
         LocationTracker.addListener(listener)
     }
