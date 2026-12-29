@@ -1,0 +1,18 @@
+.gradle/
+**/build/
+.idea/
+local.properties
+*.jks
+*.keystore
+# Retired/alternate .tflite model variants, kept for reference outside the shipped app.
+models_archive/
+
+# Local review reports, not shipped with the repo.
+comprehension_report.md
+consolidated_review_report.md
+consolidated_review_report.docx
+critic_report.md
+intermediate_zoom_out_report.md
+zoom_out_report.md
+goldfish_review_report.md
+yolo_pothole_mapping_repo_page.md

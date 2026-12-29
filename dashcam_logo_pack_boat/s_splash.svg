@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 1080 1920"><defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0" stop-color="#2A2A2A"/><stop offset="1" stop-color="#141414"/></linearGradient></defs><rect width="1080" height="1920" fill="#181818"/>
+<g transform="translate(290 560) scale(0.488)"><rect width="1024" height="1024" rx="224" fill="url(#bg)"/>
+  <defs>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8BF7BA"/><stop offset="0.5" stop-color="#36EB87"/><stop offset="1" stop-color="#13804A"/>
+    </linearGradient>
+    <radialGradient id="glass" cx="0.5" cy="0.42" r="0.6">
+      <stop offset="0" stop-color="#2A2A2A"/><stop offset="0.55" stop-color="#1A1A1A"/><stop offset="1" stop-color="#0D0D0D"/>
+    </radialGradient>
+    <linearGradient id="road" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4A4A4A"/><stop offset="1" stop-color="#262626"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#36EB87" stop-opacity="0.55"/><stop offset="1" stop-color="#36EB87" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="clip"><circle cx="512" cy="512" r="236"/></clipPath>
+  </defs>
+  <circle cx="512" cy="512" r="318" fill="#101010"/>
+  <circle cx="512" cy="512" r="290" fill="none" stroke="url(#ring)" stroke-width="44"/>
+  <circle cx="512" cy="512" r="250" fill="none" stroke="#101010" stroke-width="16"/>
+  <circle cx="512" cy="512" r="236" fill="url(#glass)"/>
+  <g clip-path="url(#clip)">
+    <ellipse cx="512" cy="470" rx="230" ry="60" fill="url(#glow)"/>
+    <rect x="270" y="468" width="484" height="4" fill="#36EB87" opacity="0.5"/>
+    <polygon points="500,470 524,470 790,770 234,770" fill="url(#road)"/>
+    <polygon points="500,470 506,470 300,770 270,770" fill="#E8F1FB"/>
+    <polygon points="518,470 524,470 754,770 724,770" fill="#E8F1FB"/>
+    <polygon points="510,500 514,500 517,530 507,530" fill="#FFFFFF"/>
+    <polygon points="506,560 518,560 523,612 501,612" fill="#FFFFFF"/>
+    <polygon points="499,650 525,650 534,740 490,740" fill="#FFFFFF"/>
+    <ellipse cx="420" cy="676" rx="46" ry="15" fill="#0A0F16" stroke="#36EB87" stroke-width="7"/>
+  </g>
+  <path d="M 330 400 A 210 210 0 0 1 470 300" fill="none" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="18" stroke-linecap="round"/>
+<circle cx="772" cy="252" r="54" fill="#FFFFFF"/><circle cx="772" cy="252" r="40" fill="#FF3B30"/></g>
+<text x="540" y="1200" text-anchor="middle" font-family="boAt Klarheit Grotesk" font-weight="700" font-size="84" fill="#FFFFFF">Dashcam Companion</text>
+<text x="540" y="1270" text-anchor="middle" font-family="boAt Klarheit Grotesk" font-weight="400" font-size="44" fill="#B5B5B5">Record. Detect. Drive safe.</text>
+<g transform="translate(373 1700) scale(0.66)"><path fill="#EC1C24" d="M25.33,112.87L97.85,88.91L65.36,0L25.33,112.87ZM0,116.29L19.71,153.13H110.61L129.69,116.29H0Z"/></g>
+<g transform="translate(475 1700) scale(2.0)"><path fill="#FFFFFF" d="M48.44,46.52C52.07,46.52 55.1,45.09 57.54,42.23C59.97,39.36 61.19,35.76 61.19,31.43C61.19,27.13 59.97,23.52 57.52,20.61C55.07,17.7 52.05,16.25 48.44,16.25C44.79,16.25 41.74,17.69 39.29,20.57C36.85,23.45 35.62,27.07 35.62,31.43C35.62,35.76 36.85,39.36 39.29,42.23C41.74,45.09 44.79,46.52 48.44,46.52ZM48.44,12.45C53.13,12.45 57.03,14.26 60.16,17.88C63.28,21.5 64.84,26.01 64.84,31.43C64.84,36.82 63.28,41.31 60.16,44.92C57.03,48.53 53.13,50.33 48.44,50.33C43.76,50.33 39.84,48.53 36.69,44.92C33.54,41.31 31.97,36.82 31.97,31.43C31.97,26.01 33.54,21.5 36.69,17.88C39.84,14.26 43.76,12.45 48.44,12.45Z"/><path fill="#FFFFFF" d="M108.46,0.01V12.37H120.46V15.61H108.46V37.77C108.46,41.34 108.79,43.68 109.46,44.81C110.13,45.92 111.92,46.48 114.83,46.48C117.06,46.48 119.66,45.88 122.64,44.66V48.47C119.63,49.74 116.69,50.37 113.81,50.37C110.99,50.37 108.63,49.67 106.74,48.26C104.85,46.86 103.9,44.92 103.9,42.43V15.61H92.38L96.07,12.37H103.9V3.5L107.02,0.01H108.46Z"/><path fill="#EC1C24" d="M87.37,38.44L81.49,22.28L74.24,42.8L87.37,38.44ZM101.79,50.13H89.68L93.14,43.42H69.65L73.22,50.13H61.04L75.85,12.58H87.02L101.79,50.13Z"/><path fill="#FFFFFF" d="M3.58,21.61L3.51,45.17C6.28,46.34 8.93,46.55 11.65,46.55C15.98,46.55 20.43,45.23 23.26,42.1C25.75,39.77 27.35,34.87 27.45,30.08C27.71,25.05 25.1,21.16 23.98,19.87C21.93,17.5 19.34,15.69 15.08,15.64C11,15.58 7.37,16.75 3.58,21.61ZM0,47.75V-0H1.25L3.57,3.49L3.57,17.53C7.14,13.43 11.3,12.42 14.77,12.32C17.82,12.24 23.13,13.86 25.9,16.95C28.83,20.23 30.72,24.36 30.72,29.77C30.72,36.05 29.08,41.24 25.67,45.03C22.25,48.81 17.53,50.3 11.87,50.3C8.15,50.3 4.2,49.63 0,47.75Z"/></g></svg>

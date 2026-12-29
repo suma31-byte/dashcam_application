@@ -29,8 +29,19 @@ import java.net.URI
 class RtspH264Client(private val onStatus: (String) -> Unit) {
 
     @Volatile private var running = false
+    @Volatile private var firstFrameLogged = false
+
+    /** Receives every complete video frame (Annex-B bytes) with its RTP timestamp, on the network thread. */
+    @Volatile var accessUnitListener: ((ByteArray, Long) -> Unit)? = null
+
+    /**
+     * Receives the stream's SPS/PPS (Annex-B bytes) from the SDP once per session, before the
+     * first frame. A second decoder (e.g. [AnalysisFrameDecoder] for pothole detection) needs
+     * these to decode the frames from [accessUnitListener].
+     */
+    @Volatile var codecConfigListener: ((ByteArray) -> Unit)? = null
     private var socket: Socket? = null
-    private var codec: MediaCodec? = null
+    @Volatile private var codec: MediaCodec? = null
     private var thread: Thread? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -45,7 +56,29 @@ class RtspH264Client(private val onStatus: (String) -> Unit) {
     private val pendingAccessUnits = java.util.concurrent.ConcurrentLinkedQueue<AccessUnit>()
     private val freeInputBuffers = java.util.concurrent.ConcurrentLinkedQueue<Int>()
     private val feedLock = Any()
-    private val maxPendingAccessUnits = 6 // cap so a slow decoder can't build unbounded latency
+    private val maxPendingAccessUnits = 10 // cap so a slow decoder can't build unbounded latency
+
+    // When the decoder falls behind, dropping ONE frame breaks every following P-frame (they
+    // depend on it): the picture smears or freezes until the next key frame - the visible
+    // "break". Instead the whole backlog is dropped and decoding resumes cleanly at the next
+    // key frame. Counters below go to the log every 5 s to diagnose any remaining breaks.
+    @Volatile private var waitingForKeyFrame = false
+    @Volatile private var statDroppedFrames = 0
+    @Volatile private var statLateFrames = 0
+    @Volatile private var statRendered = 0
+    @Volatile private var statMaxGapMs = 0L
+
+    private fun isKeyFrame(annexB: ByteArray): Boolean {
+        var i = 0
+        while (i + 4 < annexB.size) {
+            if (annexB[i] == 0.toByte() && annexB[i + 1] == 0.toByte() && annexB[i + 2] == 1.toByte()) {
+                val t = annexB[i + 3].toInt() and 0x1F
+                if (t == 5 || t == 7) return true          // IDR slice or SPS (precedes an IDR)
+                i += 3
+            } else i++
+        }
+        return false
+    }
 
     private fun postStatus(message: String) {
         mainHandler.post { onStatus(message) }
@@ -67,6 +100,22 @@ class RtspH264Client(private val onStatus: (String) -> Unit) {
                 running = false
             }
         }.also { it.name = "RtspH264Client"; it.start() }
+    }
+
+    /**
+     * Moves the live video to another Surface without restarting the stream - e.g. to an
+     * off-screen sink when the screen turns off, and back to the view when it returns, so
+     * the stream (and detection) keep running in the background.
+     */
+    fun setOutputSurface(surface: Surface): Boolean {
+        val c = codec ?: return false
+        return try {
+            c.setOutputSurface(surface)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "setOutputSurface not supported by this decoder: ${e.message}")
+            false
+        }
     }
 
     fun stop() {
@@ -114,6 +163,12 @@ class RtspH264Client(private val onStatus: (String) -> Unit) {
             postStatus("No H264 video track in SDP")
             return
         }
+        if (sdp.videoPayloadType == null) {
+            // Without it, video packets are recognised by channel 0 alone (see
+            // readInterleavedRtpLoop) - silently wrong for a camera that uses another channel.
+            Log.w(TAG, "SDP has no payload type on its m=video line, falling back to channel 0: ${
+                describeResp.body.lines().firstOrNull { it.trim().startsWith("m=video") }}")
+        }
 
         val aggregateUrl = SdpParser.resolveControlUrl(contentBase, sdp.aggregateControl)
         val trackUrl = SdpParser.resolveControlUrl(aggregateUrl, sdp.trackControl)
@@ -148,8 +203,11 @@ class RtspH264Client(private val onStatus: (String) -> Unit) {
         postStatus("Streaming")
 
         val paramSets = sprop.split(",").mapNotNull {
-            try { Base64.decode(it, Base64.DEFAULT) } catch (e: Exception) { null }
+            try { H264Utils.stripStartCode(Base64.decode(it, Base64.DEFAULT)) } catch (e: Exception) { null }
         }
+        firstFrameLogged = false
+        waitingForKeyFrame = false
+        Log.i(TAG, "SDP: aggregate=$aggregateUrl track=$trackUrl session=$session paramSetSizes=${paramSets.map { it.size }}")
         val mediaCodec = MediaCodec.createDecoderByType("video/avc")
         val format = MediaFormat.createVideoFormat("video/avc", 1280, 720)
         // Request the decoder's low-latency path: on Android 11+ (API 30) with a
@@ -170,6 +228,10 @@ class RtspH264Client(private val onStatus: (String) -> Unit) {
         // and that whole frame silently vanished — a stutter with no visible error.
         // Sizing this generously up front avoids ever hitting that path.
         format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 512 * 1024)
+        // The real picture size comes from the stream's own SPS (the F1 Pro sends 960x544, not
+        // 1280x720). Declaring a generous maximum lets the decoder switch to it on its own.
+        format.setInteger(MediaFormat.KEY_MAX_WIDTH, 1920)
+        format.setInteger(MediaFormat.KEY_MAX_HEIGHT, 1088)
         mediaCodec.configure(format, surface, null, 0)
         mediaCodec.setCallback(object : MediaCodec.Callback() {
             override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {
@@ -178,23 +240,37 @@ class RtspH264Client(private val onStatus: (String) -> Unit) {
             }
 
             override fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
-                // Render at the scheduled time (derived from the camera's own RTP
-                // clock below), not "immediately" — immediate rendering is what threw
-                // away all timing information and let network jitter reach the screen
-                // directly as juddery playback.
-                try { codec.releaseOutputBuffer(index, info.presentationTimeUs * 1000) } catch (e: Exception) {
+                if (!firstFrameLogged) {
+                    firstFrameLogged = true
+                    Log.i(TAG, "first decoded frame (size=${info.size} flags=${info.flags})")
+                }
+                // Render at the scheduled time (derived from the camera's own RTP clock), so
+                // network jitter doesn't reach the screen. A frame whose time has already
+                // passed (it arrived late, e.g. after a Wi-Fi hiccup) is shown NOW: released
+                // with a past timestamp, Android silently drops it, and a burst of late frames
+                // after a stall would then show as a frozen picture.
+                try {
+                    val renderNs = info.presentationTimeUs * 1000
+                    if (renderNs <= System.nanoTime() + 2_000_000L) { statLateFrames++; codec.releaseOutputBuffer(index, true) }
+                    else codec.releaseOutputBuffer(index, renderNs)
+                    statRendered++
+                } catch (e: Exception) {
                     Log.w(TAG, "releaseOutputBuffer failed", e)
                 }
             }
 
             override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
-                Log.w(TAG, "MediaCodec error", e)
+                Log.w(TAG, "MediaCodec error: ${e.diagnosticInfo}", e)
             }
 
-            override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {}
+            override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
+                Log.i(TAG, "decoder output format: $format")
+            }
         })
         mediaCodec.start()
         codec = mediaCodec
+
+        if (paramSets.isNotEmpty()) codecConfigListener?.invoke(buildAnnexB(paramSets))
 
         if (paramSets.isNotEmpty()) {
             // Config-only NALs carry no picture, so their timestamp doesn't matter —
@@ -202,10 +278,27 @@ class RtspH264Client(private val onStatus: (String) -> Unit) {
             feedAccessUnit(mediaCodec, AccessUnit(buildAnnexB(paramSets), 0L))
         }
 
-        readInterleavedRtpLoop(input, mediaCodec)
+        readInterleavedRtpLoop(input, mediaCodec, sdp.videoPayloadType) {
+            // RTSP keep-alive: tells the server the session is still in use. Without it, servers
+            // that enforce the session timeout (e.g. MediaMTX for PC bench tests, 60 s) drop us.
+            try { sendRequest(output, "GET_PARAMETER", aggregateUrl, ++cseq, mapOf("Session" to session)) }
+            catch (e: Exception) { Log.w(TAG, "keep-alive failed: ${e.message}") }
+        }
     }
 
-    private fun readInterleavedRtpLoop(input: InputStream, mediaCodec: MediaCodec) {
+    /**
+     * Cameras do not always send video on the interleaved channel they agreed to in SETUP (the
+     * boAt Hive F1 Pro replies "interleaved=0-1" but sends the video on channel 2, next to audio
+     * it was never asked for). Video is therefore recognised by the RTP payload type from the SDP;
+     * only if the SDP gave none do we fall back to channel 0.
+     */
+    private fun readInterleavedRtpLoop(
+        input: InputStream,
+        mediaCodec: MediaCodec,
+        videoPayloadType: Int?,
+        sendKeepAlive: () -> Unit = {}
+    ) {
+        var lastKeepAliveMs = android.os.SystemClock.elapsedRealtime()
         val nalAccumulator = mutableListOf<ByteArray>()
         var fuBuffer: ByteArrayOutputStream? = null
         var fuNalHeader = 0
@@ -216,8 +309,40 @@ class RtspH264Client(private val onStatus: (String) -> Unit) {
         val timestampScheduler = RtpTimestampScheduler()
         fun scheduledPtsUs(rawTimestamp: Long): Long = timestampScheduler.scheduledPtsUs(rawTimestamp)
 
+        // Counters for the log, so "connected but black" can be diagnosed from adb logcat.
+        var packetCount = 0
+        var otherChannelPackets = 0
+        var accessUnitCount = 0
+        var lastStatsMs = android.os.SystemClock.elapsedRealtime()
+        var lastAuCount = 0
+        // Once a packet is matched by payload type, its channel is locked in: a later packet on a
+        // DIFFERENT channel that happens to carry the same payload-type byte (e.g. an RTCP report)
+        // is then rejected instead of being accepted as video.
+        var videoChannel: Int? = null
+
         while (running) {
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            if (nowMs - lastKeepAliveMs >= KEEP_ALIVE_MS) {
+                lastKeepAliveMs = nowMs
+                sendKeepAlive() // the reply arrives as text between '$' frames and is skipped below
+            }
+            if (nowMs - lastStatsMs >= 5000) {
+                val secs = (nowMs - lastStatsMs) / 1000.0
+                lastStatsMs = nowMs
+                // fps in = frames received; shown = frames rendered; late = shown immediately because
+                // they arrived late; dropped = skipped to resync at a key frame; maxGap = longest wait
+                // for data from the camera (Wi-Fi stall if >500 ms)
+                Log.i(TAG, "stream: in %.1f fps, shown %.1f fps, late %d, dropped %d, maxGap %d ms, queue %d".format(
+                    (accessUnitCount - lastAuCount) / secs, statRendered / secs, statLateFrames, statDroppedFrames,
+                    statMaxGapMs, pendingAccessUnits.size))
+                lastAuCount = accessUnitCount
+                statRendered = 0; statLateFrames = 0; statDroppedFrames = 0; statMaxGapMs = 0
+            }
+            val readStart = android.os.SystemClock.elapsedRealtime()
             val marker = input.read()
+            val gap = android.os.SystemClock.elapsedRealtime() - readStart
+            if (gap > statMaxGapMs) statMaxGapMs = gap
+            if (gap > 700) Log.w(TAG, "no data from the camera for $gap ms (Wi-Fi stall)")
             if (marker == -1) break
             if (marker != 0x24) continue // '$' marks an interleaved binary frame
 
@@ -233,9 +358,22 @@ class RtspH264Client(private val onStatus: (String) -> Unit) {
                 if (r == -1) break
                 readCount += r
             }
-            if (readCount < length || channel != 0) continue // channel 0 = RTP, 1 = RTCP
+            if (readCount < length || packet.size < 12) continue
+            val payloadType = packet[1].toInt() and 0x7F
+            val isVideo = when {
+                videoPayloadType != null -> payloadType == videoPayloadType && (videoChannel == null || channel == videoChannel)
+                else -> channel == 0
+            }
+            if (!isVideo) { // audio, RTCP reports, anything else
+                otherChannelPackets++
+                continue
+            }
+            if (packetCount == 0) {
+                videoChannel = channel
+                Log.i(TAG, "video arrives on interleaved channel $channel, payload type $payloadType")
+            }
+            packetCount++
 
-            if (packet.size < 12) continue
             val vpxcc = packet[0].toInt() and 0xFF
             val csrcCount = vpxcc and 0x0F
             val hasExtension = (vpxcc and 0x10) != 0
@@ -296,7 +434,13 @@ class RtspH264Client(private val onStatus: (String) -> Unit) {
             }
 
             if (markerBit && nalAccumulator.isNotEmpty()) {
-                feedAccessUnit(mediaCodec, AccessUnit(buildAnnexB(nalAccumulator), scheduledPtsUs(rawTimestamp)))
+                if (accessUnitCount == 0) {
+                    Log.i(TAG, "first access unit NAL types=${nalAccumulator.map { it[0].toInt() and 0x1F }}")
+                }
+                accessUnitCount++
+                val annexB = buildAnnexB(nalAccumulator)
+                accessUnitListener?.invoke(annexB, rawTimestamp)
+                feedAccessUnit(mediaCodec, AccessUnit(annexB, scheduledPtsUs(rawTimestamp)))
                 nalAccumulator.clear()
             }
         }
@@ -315,8 +459,20 @@ class RtspH264Client(private val onStatus: (String) -> Unit) {
         // Drop the oldest queued frame, not the newest, if the decoder falls behind —
         // keeps us feeding the freshest available frame instead of letting a backlog
         // of stale ones grow into a widening lag.
-        while (pendingAccessUnits.size >= maxPendingAccessUnits) {
-            pendingAccessUnits.poll()
+        if (waitingForKeyFrame) {
+            if (unit.ptsUs != 0L && !isKeyFrame(unit.data)) { statDroppedFrames++; return }
+            waitingForKeyFrame = false
+            Log.i(TAG, "resumed at key frame")
+        }
+        if (pendingAccessUnits.size >= maxPendingAccessUnits) {
+            // decoder fell behind: drop the whole backlog and restart cleanly at the next key frame
+            statDroppedFrames += pendingAccessUnits.size
+            pendingAccessUnits.clear()
+            if (!isKeyFrame(unit.data)) {
+                waitingForKeyFrame = true; statDroppedFrames++
+                Log.w(TAG, "decoder fell behind - waiting for the next key frame")
+                return
+            }
         }
         pendingAccessUnits.add(unit)
         pumpPendingAccessUnits(mediaCodec)
@@ -397,5 +553,7 @@ class RtspH264Client(private val onStatus: (String) -> Unit) {
 
     companion object {
         private const val TAG = "RtspH264Client"
+        /** RTSP session keep-alive interval; well under the usual 60 s session timeout. */
+        private const val KEEP_ALIVE_MS = 20_000L
     }
 }

@@ -1,13 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
+   Full-backup rules (Android 11 and below, android:fullBackupContent). Secrets must never go
+   into an Android backup, where they could end up in the user's Google Drive account or be
+   restored onto a different phone.
    See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <exclude domain="sharedpref" path="boat_account.xml"/>            <!-- login tokens -->
+    <exclude domain="sharedpref" path="vision.xml"/>                   <!-- Gemini API key -->
+    <exclude domain="sharedpref" path="dashcam_wifi_passwords.xml"/>   <!-- camera Wi-Fi password -->
 </full-backup-content>
