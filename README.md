@@ -104,8 +104,10 @@ read-back (3014) can stay stale for a while, so the app relies on the `Status` a
 official boAt app does).
 
 The camera firmware has no command authentication (anyone on the camera's Wi-Fi can send commands,
-including format and factory reset). This is a limitation of the camera, not the app; changing the
-default Wi-Fi password is the only protection.
+including format and factory reset). This is a limitation of the camera, not the app: the app asks
+"Are you sure?" before sending a format or factory-reset command, but that only guards against the
+app itself; changing the default Wi-Fi password is still the only protection against another device
+on that Wi-Fi sending the command directly.
 
 ### 2.3 Network and data leaving the phone
 
@@ -117,7 +119,7 @@ default Wi-Fi password is the only protection.
 | Data sent | To | When |
 |---|---|---|
 | Phone number / email, OTP, tokens | boAt Unified App API | Login, profile, account deletion |
-| Pothole GPS coordinates | `nominatim.openstreetmap.org` (address lookup) | When a pothole report is opened and the pothole has no saved place name (always the case without `places.db`, the offline place-name database — see section 5). Rate-limited to 1 request/second, results cached, with a descriptive User-Agent, per Nominatim's usage policy. |
+| Pothole GPS coordinates | `nominatim.openstreetmap.org` (address lookup) | When a pothole report is opened and the pothole has no saved place name (always the case without `places.db`, the offline place-name database — see section 5), gated by a one-time consent dialog like the Gemini one in 4.5 (off until allowed). Once allowed: rate-limited to 1 request/second, results cached, with a descriptive User-Agent, per Nominatim's usage policy. |
 | Map area being viewed | OpenStreetMap tile servers | When the pothole map is open and tiles are not cached |
 | Pothole photo (cropped strip only, never the full frame) | **Google Gemini** (the only option in release builds) or a local Ollama server (a self-hosted LLM runner, debug builds only) | Optional vision check, gated by a one-time consent dialog – see 4.5 |
 
@@ -155,7 +157,7 @@ All code is under `app/src/main/java/com/boat/dashcamcompanion/`.
 | Other models | Older and experimental models are kept in `models_archive/` in the project root. They are not used by the app or packaged in the APK. |
 | Input | 640 × 640 (read from the model file) |
 | Runtime | TensorFlow Lite (now called LiteRT) on the phone, CPU (4 threads); no internet needed |
-| Speed | Requires Android 8.0+ (minSdk 26); actual speed depends on the phone's processor and has only been measured on a few test devices. Measured examples: ~490 ms per check (about 2 per second) on an OPPO test phone, ~246 ms (about 4 per second) on a vivo V2334. Slower phones check fewer frames, so they may miss more potholes at high speed. |
+| Speed | Requires Android 8.0+ (minSdk 26); actual speed depends on the phone's processor and has only been measured on a few test devices. Measured examples: ~490 ms per check (about 2 per second) on an OPPO test phone, ~246 ms (about 3.55 per second) on a vivo V2334. Slower phones check fewer frames, so they may miss more potholes at high speed. |
 
 boAt's own fine-tuned versions are not shipped.
 
@@ -247,11 +249,11 @@ to a vision model for a second opinion: damage type, size, description, or "not 
 - **Providers:** Google Gemini is the only option in release builds (forced even if an older debug
   build had saved "Ollama"). Debug builds also offer a local Ollama server for testing on the
   office network; release builds have no default server URL.
-- **Consent:** the first time the user turns on auto-check, enters a Gemini key, runs "Verify with
-  vision model" from Potholes found, or taps "Check with vision model" on a pothole report, a
+- **Consent:** the first time the user turns on automatic upload, enters a Gemini key, runs "Verify
+  with vision model" from Potholes found, or taps "Check with vision model" on a pothole report, a
   one-time dialog asks to allow sending pothole photos to Google Gemini, and notes that photos may
-  show number plates or people. Declining leaves auto-check off (or, for a single check, does not
-  send that photo).
+  show number plates or people. Declining leaves automatic upload off (or, for a single check, does
+  not send that photo).
 - **Gemini, on request:** with a Gemini key entered, a photo is sent when the user taps a check
   button in Potholes found (the pothole list screen) or in a pothole report.
 - **Gemini, automatic upload: off by default**, even after a key is entered. The user must switch on
@@ -336,7 +338,6 @@ Useful Logcat tags: `DashcamControl`, `DashcamSettings`, `RtspH264Client` (strea
   - Adapt detection resolution/rate to the phone's speed instead of silently dropping frames (section 2.1).
   - Confirm camera setting changes were actually applied before showing them as applied (section 2.2).
   - Merge same-drive pothole sightings by estimated distance instead of a fixed time window (section 4.3).
-  - Add an in-app safeguard (confirmation or cooldown) before sending format/factory-reset camera commands (section 2.2).
   - Handle background drives on phones that aggressively kill background services (section 1).
 
 ---

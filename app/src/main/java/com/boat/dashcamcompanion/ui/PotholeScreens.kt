@@ -295,14 +295,20 @@ fun PotholeDetailScreen(reportId: String, onClose: () -> Unit) {
     var loaded by remember { mutableStateOf(false) }
     var address by remember { mutableStateOf<String?>(null) }
     var addressTried by remember { mutableStateOf(false) }
+    var addressConsentNeeded by remember { mutableStateOf(false) }
+    var addressDeclined by remember { mutableStateOf(false) }
     var reloadKey by remember { mutableStateOf(0) }
     LaunchedEffect(reportId, reloadKey) {
         saved = withContext(Dispatchers.IO) { PotholeJson.loadAll(context).firstOrNull { it.event.reportId == reportId } }
         loaded = true
         val e = saved?.event
-        // Offline place name first; otherwise ask OpenStreetMap if it answers within 4 s.
+        // Offline place name first; otherwise ask OpenStreetMap, once the user has allowed it.
         addressTried = false
-        address = e?.place ?: if (e?.lat != null && e.lon != null) fetchAddress(context, e.lat, e.lon) else null
+        address = e?.place
+        if (address == null && e?.lat != null && e.lon != null) {
+            if (Nominatim.hasConsent(context)) address = fetchAddress(context, e.lat, e.lon)
+            else addressConsentNeeded = true
+        }
         addressTried = true
     }
 
@@ -312,9 +318,24 @@ fun PotholeDetailScreen(reportId: String, onClose: () -> Unit) {
         if (s == null) {
             Text(if (loaded) "This pothole was not found." else "Loading…", Modifier.padding(16.dp))
         } else {
+            if (addressConsentNeeded) {
+                AlertDialog(
+                    onDismissRequest = { addressConsentNeeded = false; addressDeclined = true },
+                    title = { Text("Look up the pothole's address?") },
+                    text = { Text("This pothole's GPS coordinates will be sent to OpenStreetMap (Nominatim) to show a street address.") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            Nominatim.setConsent(context, true)
+                            addressConsentNeeded = false
+                            reloadKey++
+                        }) { Text("Allow") }
+                    },
+                    dismissButton = { TextButton(onClick = { addressConsentNeeded = false; addressDeclined = true }) { Text("Don't allow") } }
+                )
+            }
             // No early "return" inside Column: Compose cannot handle returns out of inline
             // layout lambdas (it crashed with IndexOutOfBoundsException in Stack.pop).
-            ReportBody(s, address ?: if (addressTried) null else "looking up…", onClose, onVerified = { reloadKey++ })
+            ReportBody(s, address ?: if (addressTried) null else "looking up…", onClose, onVerified = { reloadKey++ }, addressDeclined = addressDeclined)
         }
     }
 }
@@ -324,7 +345,8 @@ private fun androidx.compose.foundation.layout.ColumnScope.ReportBody(
     s: PotholeJson.Saved,
     address: String?,
     onClose: () -> Unit,
-    onVerified: () -> Unit
+    onVerified: () -> Unit,
+    addressDeclined: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -372,7 +394,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.ReportBody(
                 fontFamily = FontFamily.Monospace, fontSize = 22.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 16.dp)
             )
-            Field("Address", address ?: if (e.lat != null) "not available (no internet connection)" else "—")
+            Field("Address", address ?: if (addressDeclined) "not looked up (address lookup not allowed)" else if (e.lat != null) "not available (no internet connection)" else "—")
             Field("GPS accuracy", e.accuracyM?.let { "± %.0f m".format(it) } ?: "—")
             Field("Location source", e.locationSource)
             Field("Location age", e.fixAgeMs?.let { if (it >= 0) "%.1f s".format(it / 1000.0) else "fix %.1f s after the frame".format(-it / 1000.0) } ?: "—")
@@ -495,6 +517,16 @@ internal object Nominatim {
     private val mutex = kotlinx.coroutines.sync.Mutex()
     private val cache = HashMap<String, String?>()
     private var lastCallMs = 0L
+
+    private const val PREFS = "nominatim"
+    private const val CONSENT = "lookup_consent_given"
+
+    /** Whether the user has allowed sending a pothole's GPS coordinates to OpenStreetMap for a street address. Off by default. */
+    fun hasConsent(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(CONSENT, false)
+
+    fun setConsent(context: Context, granted: Boolean) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(CONSENT, granted).apply()
 
     /** Points within ~1 m round to the same key, so repeat lookups of one pothole hit the cache. */
     internal fun cacheKey(lat: Double, lon: Double): String = "%.5f,%.5f".format(Locale.US, lat, lon)
