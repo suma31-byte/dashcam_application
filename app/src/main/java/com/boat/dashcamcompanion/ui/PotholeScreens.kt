@@ -329,7 +329,35 @@ private fun androidx.compose.foundation.layout.ColumnScope.ReportBody(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var checking by remember { mutableStateOf<String?>(null) }
+    var showGeminiConsent by remember { mutableStateOf(false) }
     val e = s.event
+    val doCheck = {
+        checking = "Checking with ${VisionVerifier.activeModel(context)}…"
+        scope.launch {
+            checking = try {
+                VisionVerifier.verify(context, s); onVerified(); null
+            } catch (ex: Exception) {
+                "Error: ${ex.message}"
+            }
+        }
+    }
+    // Same one-time Gemini consent as auto-check (Potholes found -> Settings): this button also
+    // sends the photo to Google Gemini whenever that is the configured provider.
+    if (showGeminiConsent) {
+        AlertDialog(
+            onDismissRequest = { showGeminiConsent = false },
+            title = { Text("Send photos to Google Gemini?") },
+            text = { Text("Pothole photos will be sent to Google Gemini to double-check them. Photos may show number plates or people.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    VisionVerifier.setGeminiConsent(context, true)
+                    showGeminiConsent = false
+                    doCheck()
+                }) { Text("Allow") }
+            },
+            dismissButton = { TextButton(onClick = { showGeminiConsent = false }) { Text("Don't allow") } }
+        )
+    }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             // ---- photo
             val photo = rememberImage(s.photo, maxSide = 1600)
@@ -380,13 +408,10 @@ private fun androidx.compose.foundation.layout.ColumnScope.ReportBody(
             TextButton(
                 enabled = checking == null && s.photo != null,
                 onClick = {
-                    checking = "Checking with ${VisionVerifier.activeModel(context)}…"
-                    scope.launch {
-                        checking = try {
-                            VisionVerifier.verify(context, s); onVerified(); null
-                        } catch (ex: Exception) {
-                            "Error: ${ex.message}"
-                        }
+                    if (VisionVerifier.provider(context) == "gemini" && !VisionVerifier.hasGeminiConsent(context)) {
+                        showGeminiConsent = true
+                    } else {
+                        doCheck()
                     }
                 },
                 modifier = Modifier.padding(horizontal = 8.dp)

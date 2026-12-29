@@ -229,6 +229,8 @@ these):**
 - threads
 - fine-tuning on our own small set of dashcam videos (reported to increase false alerts, not
   measured)
+- MediaPipe MobileNet-V2 (Apache-2.0), trained on our dataset: lower detection rate than the
+  shipped model
 
 None were recorded as an improvement.
 
@@ -239,10 +241,11 @@ to a vision model for a second opinion: damage type, size, description, or "not 
 - **Providers:** Google Gemini is the only option in release builds (forced even if an older debug
   build had saved "Ollama"). Debug builds also offer a local Ollama server for testing on the
   office network; release builds have no default server URL.
-- **Consent:** the first time the user turns on auto-check, enters a Gemini key, or runs "Verify
-  with vision model" from Potholes found, a one-time dialog asks to allow sending pothole photos to
-  Google Gemini, and notes that photos may show number plates or people. Declining leaves auto-check
-  off. The per-pothole "Check with vision model" button is not gated by this dialog.
+- **Consent:** the first time the user turns on auto-check, enters a Gemini key, runs "Verify with
+  vision model" from Potholes found, or taps "Check with vision model" on a pothole report, a
+  one-time dialog asks to allow sending pothole photos to Google Gemini, and notes that photos may
+  show number plates or people. Declining leaves auto-check off (or, for a single check, does not
+  send that photo).
 - **Gemini, on request:** with a Gemini key entered, a photo is sent when the user taps a check
   button in Potholes found (the pothole list screen) or in a pothole report.
 - **Gemini, automatic upload: off by default**, even after a key is entered. The user must switch on
@@ -264,8 +267,8 @@ to a vision model for a second opinion: damage type, size, description, or "not 
    ```
 3. Model files `pothole_int8.tflite` and `pothole_fp32.tflite` must be in `app/src/main/assets/`.
 4. Optional: `app/src/main/assets/places.db` for offline place names. It is not in this
-   repository; it is built from OpenStreetMap with `tools/build_place_db.py` (kept with the team's
-   test tools). Without it, the app uses online address lookup (see 2.3).
+   repository; it is built from OpenStreetMap with `tools/build_place_db.py` — not in this
+   repository; ask the team for it. Without it, the app uses online address lookup (see 2.3).
 5. Build → Rebuild Project, then run on a phone (Android 8.0+).
 6. Login is optional for using the dashcam features.
 7. Connect to the dashcam: Home → Add device, or join the camera's Wi-Fi (factory default password
@@ -326,7 +329,7 @@ Useful Logcat tags: `DashcamControl`, `DashcamSettings`, `RtspH264Client` (strea
 |---|---|---|
 | [Ultralytics YOLO](https://github.com/ultralytics/ultralytics) (YOLO11n architecture, export) | AGPL-3.0 | A commercial release may need an Ultralytics Enterprise licence – **check with legal** |
 | [YOLO-Pothole-Mapping](https://github.com/Abhishek7281/YOLO-Pothole-Mapping) model weights | **No licence stated** | Internal testing only until usage rights are confirmed |
-| *(no formal alternatives evaluation)* | — | No other models or licences were formally evaluated before shipping this one; it was the model already available and working when pothole detection was added. The licence gap above is being resolved with legal, not retroactively justified by an alternatives study. |
+| MediaPipe Model Maker (MobileNet-V2, trained on our dataset, not shipped) | Apache-2.0 | Evaluated as an alternative to the shipped model; lower detection rate (section 4.4) |
 | RDD2022 India dataset (used only for in-house fine-tuning experiments, not shipped) | CC BY-SA 4.0 | Attribution needed if a model trained on it ships |
 | [pothole-reporter](https://github.com/coding-parrot/pothole-reporter) by Gaurav Sen – frame capture, frame quality check, multi-frame confirmation, de-duplication; ideas for the foreground service and report layout | MIT | See `THIRD_PARTY_NOTICES.txt` |
 | [OpenStreetMap](https://www.openstreetmap.org/copyright) data (`places.db`, map) | ODbL | Attribution required |

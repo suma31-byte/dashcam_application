@@ -15,8 +15,9 @@ AnalysisFrameDecoder ── 2nd H.264 decoder, CPU-readable frames, road strip �
       │   (fallback: PixelCopy of the on-screen video if this phone's decoder gives no frames)
       ▼
 FrameDetectionLoop ─► FrameQualityEvaluator ─► TflitePotholeDetector ─► PotholeConfirmer ─► PotholeEventLog
-   ~2.3–3.5 checks/s     skip dark/blown-out      YOLO11n .tflite          2 of last 3 checks    GPS + snapshot + CSV,
-                         frames                   (FP32 or INT8)                                 de-duplicated
+   ~2.3–3.5 checks/s     skip dark/blown-out      YOLO11n .tflite          2 of last 3 checks,   GPS + snapshot + CSV,
+                         frames                   (FP32 or INT8)           or one strong hit     de-duplicated
+                                                                           (see README 4.2)
       ▼
 DetectionOverlay (red boxes) + read-out under the "AI pothole detection" switch
 ```
@@ -57,8 +58,9 @@ Same test frame: PC `best.pt` 0.818, PC `.tflite` 0.817, phone 0.817 (full frame
 ## Known limitations
 
 - Our fine-tuned model (not shipped) was trained on one 24-minute drive (486 labelled frames, city roads, 1080p SD-card video).
-  Live stream is 960×544 with a text overlay; recall is lower on unpaved, water-filled and
-  distant potholes. Retraining with live-stream recordings and RDD2022 India is in progress.
+  The live stream is estimated at about 960×544, not directly measured (same as README section 8),
+  with a text overlay; recall is lower on unpaved, water-filled and distant potholes. Fine-tuning
+  on our own dashcam videos was tried; it increased false alerts and is not shipped.
 - Filming a screen or projector with the dashcam is not a valid accuracy test (tint, blur,
   small image); use the video-file or PC-stream tests, or a road test.
 - Device testing so far: vivo V2334, LG LM-G850, one MediaTek phone (ImageReader crash, fixed by
@@ -71,4 +73,4 @@ Same test frame: PC `best.pt` 0.818, PC `.tflite` 0.817, phone 0.817 (full frame
   confirmation, de-duplication rules. Credited in each adapted file.
 - **Ultralytics YOLO** models are AGPL-3.0 unless an Enterprise licence is obtained – licensing for
   commercial use must be confirmed. The shipped YOLO-Pothole-Mapping weights state no licence.
-- **RDD2022** dataset (if used for training): CC BY / CC BY-SA 4.0 – attribution required.
+- **RDD2022** dataset (if used for training): CC BY-SA 4.0 – attribution required.
