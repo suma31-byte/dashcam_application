@@ -107,7 +107,14 @@ object LocationTracker : LocationListener {
         history.minByOrNull { abs(it.first - wallMs) }
             ?.takeIf { abs(it.first - wallMs) <= maxGapMs }?.second
 
+    /** Video test: use positions read from the dashcam video's GPS overlay, ignore the phone's GPS. */
+    @Volatile var videoSource = false
+
+    /** A position read from the video (provider "video"). */
+    fun injectVideoFix(location: Location) = onLocationChanged(location)
+
     override fun onLocationChanged(location: Location) {
+        if (videoSource && location.provider != "video") return
         val now = System.currentTimeMillis()
         val toNotify: List<(Location) -> Unit>
         synchronized(this) {

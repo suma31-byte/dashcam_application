@@ -5,3 +5,4 @@ Third-party components
    (https://github.com/coding-parrot/pothole-reporter), MIT License, Copyright (c) 2026 Gaurav Sen.
 
 2) Map data (c) OpenStreetMap contributors, ODbL. Map view: osmdroid (Apache License 2.0).
+

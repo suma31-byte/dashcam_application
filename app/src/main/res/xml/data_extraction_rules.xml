@@ -1,19 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
+   Backup and device-transfer rules (Android 12+, android:dataExtractionRules). Secrets must
+   never go into a cloud backup or a phone-to-phone transfer.
    See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="sharedpref" path="boat_account.xml"/>            <!-- login tokens -->
+        <exclude domain="sharedpref" path="vision.xml"/>                   <!-- Gemini API key -->
+        <exclude domain="sharedpref" path="dashcam_wifi_passwords.xml"/>   <!-- camera Wi-Fi password -->
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="sharedpref" path="boat_account.xml"/>
+        <exclude domain="sharedpref" path="vision.xml"/>
+        <exclude domain="sharedpref" path="dashcam_wifi_passwords.xml"/>
     </device-transfer>
-    -->
 </data-extraction-rules>

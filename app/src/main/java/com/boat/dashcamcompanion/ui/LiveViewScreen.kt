@@ -1,5 +1,27 @@
 package com.boat.dashcamcompanion.ui
 
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Divider
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.MicOff
+import androidx.compose.material.icons.outlined.Cameraswitch
+import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Navigation
+import androidx.compose.material.icons.outlined.NearMe
+import androidx.compose.foundation.layout.width
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Environment
@@ -116,7 +138,15 @@ fun LiveViewScreen(
      * false = bench test with an RTSP stream from a PC (no dashcam): skip the camera auto-detect
      * and open the manual-URL panel instead.
      */
-    autoConnect: Boolean = true
+    autoConnect: Boolean = true,
+    /** Opens the "Dashcam Disconnected" help screen (design) when the stream fails. */
+    onTroubleshoot: (() -> Unit)? = null,
+    /** Opens Recordings (the app's saved videos, with clip download). */
+    onRecordings: (() -> Unit)? = null,
+    /** Opens the dashcam settings (Recording, Parking, General, …). */
+    onDashcamSettings: (() -> Unit)? = null,
+    /** Opens Recordings on the dashcam's SD card (download files to the phone). */
+    onDownloads: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -134,13 +164,21 @@ fun LiveViewScreen(
     // Takes the live video while the screen is off, so the stream keeps running in the background.
     val backgroundSink = remember { BackgroundSurfaceSink() }
     val analysisDecoder = remember { AnalysisFrameDecoder(RoadBand.TOP_FRACTION, context.applicationContext) }
+    // Playable MP4 of the recording (video.mp4), used by Recordings for playback and clip download.
+    val mp4Writer = remember { com.boat.dashcamcompanion.record.Mp4StreamWriter() }
+    val writeExecutor = remember { java.util.concurrent.Executors.newSingleThreadExecutor() }
     val client = remember {
         RtspH264Client { message -> status = message }.also { c ->
             c.accessUnitListener = { frame, rtpTimestamp ->
-                recorder.writeAccessUnit(frame, rtpTimestamp) // does nothing unless recording
+                // file writing runs on its own thread, so a slow phone storage can never hold up
+                // reading the stream (that stalled the video while recording)
+                if (!writeExecutor.isShutdown) writeExecutor.execute {   // both do nothing unless recording
+                    recorder.writeAccessUnit(frame, rtpTimestamp)
+                    mp4Writer.write(frame, rtpTimestamp)
+                }
                 analysisDecoder.feed(frame)                   // does nothing unless AI detection is on
             }
-            c.codecConfigListener = { config -> analysisDecoder.setCodecConfig(config) }
+            c.codecConfigListener = { config -> analysisDecoder.setCodecConfig(config); mp4Writer.setCodecConfig(config) }
         }
     }
     val isStreaming = status.startsWith("Streaming")
@@ -175,7 +213,8 @@ fun LiveViewScreen(
     DisposableEffect(potholeDetector) { onDispose { potholeDetector.close() } }
     val potholeLog = remember {
         PotholeEventLog(context.applicationContext).apply {
-            captureSource = if (autoConnect) "Drive Mode (live dashcam)" else "Drive Mode (PC RTSP stream)"
+            captureSource = if (autoConnect) com.boat.dashcamcompanion.detect.CaptureSource.LIVE_DASHCAM
+                else com.boat.dashcamcompanion.detect.CaptureSource.PC_STREAM
             modelName = "YOLO11n INT8 (pothole_int8.tflite)"
         }
     }
@@ -188,6 +227,20 @@ fun LiveViewScreen(
     }
     val detections by detectionLoop.detections.collectAsState()
     val detectionStats by detectionLoop.stats.collectAsState()
+    val detectionOk by detectionLoop.detectionOk.collectAsState()
+    // Spoken once per failure (not on every recomposition while it stays down); clears itself so
+    // a later failure is announced again.
+    var detectionWarned by remember { mutableStateOf(false) }
+    LaunchedEffect(detectionOk) {
+        if (!detectionOk) {
+            if (!detectionWarned) {
+                detectionWarned = true
+                if (VoiceAlerts.isEnabled(context)) VoiceAlerts.say(context, "Pothole detection not working")
+            }
+        } else {
+            detectionWarned = false
+        }
+    }
     val activeSurfaceView = surfaceView
     // A "drive" runs while AI detection is on and the stream plays: trip log + GPS, and a
     // foreground service that keeps everything running with the screen off.
@@ -220,9 +273,20 @@ fun LiveViewScreen(
     val hostView = LocalView.current
     DisposableEffect(Unit) {
         hostView.keepScreenOn = true
+        // Wi-Fi lock for the whole live view: without it the phone's Wi-Fi power saving and
+        // background scans pause the stream for a moment now and then (visible breaks)
+        val wm = context.applicationContext.getSystemService(android.content.Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+        @Suppress("DEPRECATION")
+        val wifiLock = wm.createWifiLock(
+            if (android.os.Build.VERSION.SDK_INT >= 29) android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            else android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "DashcamCompanion:liveview"
+        ).apply { setReferenceCounted(false); try { acquire() } catch (_: Exception) {} }
         onDispose {
+            try { if (wifiLock.isHeld) wifiLock.release() } catch (_: Exception) {}
             client.stop()
+            writeExecutor.shutdown()
             recorder.stop()
+            mp4Writer.stop()
             analysisDecoder.release()
             backgroundSink.release()
             hostView.keepScreenOn = false
@@ -232,6 +296,7 @@ fun LiveViewScreen(
     fun toggleRecording() {
         if (recording) {
             val folder = recorder.stop()
+            mp4Writer.stop()
             recordStats = recorder.stats()
             recording = false
             lastSavedFolder = folder?.absolutePath
@@ -241,6 +306,7 @@ fun LiveViewScreen(
             if (folder == null) {
                 Toast.makeText(context, "Couldn't create the recording folder", Toast.LENGTH_LONG).show()
             } else {
+                mp4Writer.start(java.io.File(folder, "video.mp4"))
                 recording = true
                 lastSavedFolder = null
             }
@@ -256,6 +322,12 @@ fun LiveViewScreen(
             return
         }
         if (!keepAutoDetect) autoDetectJob?.cancel()
+        // A typed-in address that isn't the dashcam is a test stream: its potholes are saved, but
+        // never used for driving warnings.
+        potholeLog.captureSource =
+            if (keepAutoDetect) com.boat.dashcamcompanion.detect.CaptureSource.LIVE_DASHCAM
+            else com.boat.dashcamcompanion.detect.CaptureSource.forManualUrl(
+                url, listOfNotNull(gatewayIp, com.boat.dashcamcompanion.dashcam.DashcamApi.host(context), "192.168.1.254", "192.168.169.1"))
         status = "Connecting to $url…"
         client.start(url, currentSurface)
     }
@@ -270,6 +342,8 @@ fun LiveViewScreen(
             val handshake = withContext(Dispatchers.IO) { YiZhiHandshake.enter(gatewayIp) }
             if (handshake != null) {
                 log = log + "Camera ${handshake.model ?: "?"} is awake — stream ${handshake.rtspUrl}"
+                // remember the camera's address for the SD-card / settings API
+                com.boat.dashcamcompanion.dashcam.DashcamApi.setHost(context, gatewayIp)
             }
             val candidates = (listOfNotNull(handshake?.rtspUrl) + StreamCandidates.rtspCandidates(gatewayIp)).distinct()
             for (candidate in candidates) {
@@ -320,17 +394,52 @@ fun LiveViewScreen(
         }
     }
 
+    // ---------------- Layout from the Figma live view: video card, speed panel, action grid ----------------
+    val cameraName = remember { KnownCameras.load(context).firstOrNull()?.name ?: SelectedCamera.model }
+    var showSettings by remember { mutableStateOf(false) }
+    var switchSheet by remember { mutableStateOf(false) }
+    // Dashcam itself (same commands as the boAt app): video mode + time sync on connect,
+    // recording / mic state, rear camera, and the camera's GPS + collision messages (port 3333).
+    val cam by com.boat.dashcamcompanion.dashcam.DashcamControl.state.collectAsState()
+    val camGps by com.boat.dashcamcompanion.dashcam.DashcamControl.gps.collectAsState()
+    val collisionAt by com.boat.dashcamcompanion.dashcam.DashcamControl.collision.collectAsState()
+    var camBusy by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { com.boat.dashcamcompanion.dashcam.DashcamControl.onConnected(context) }
+        com.boat.dashcamcompanion.dashcam.DashcamControl.startListening(context.applicationContext)
+    }
+    DisposableEffect(Unit) { onDispose { com.boat.dashcamcompanion.dashcam.DashcamControl.stopListening() } }
+    fun camAction(label: String, block: () -> Boolean, okMsg: String, failMsg: String) {
+        if (camBusy) return
+        camBusy = true
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) { try { block() } catch (_: Exception) { false } }
+            camBusy = false
+            Toast.makeText(context, if (ok) okMsg else failMsg, Toast.LENGTH_SHORT).show()
+        }
+    }
+    var fullscreenWish by remember { mutableStateOf(false) }
+    // picture-in-picture: only the video is shown in the small window
+    val pip = PipState.active.value
+    val fullscreen = fullscreenWish || pip
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(1000) } }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(com.boat.dashcamcompanion.ui.theme.DashColors.Background)
+            .verticalScroll(rememberScrollState())
     ) {
-        LiveViewTopBar(onBack = onBack, onSettingsClick = { showAdvanced = !showAdvanced })
+        if (!fullscreen) LiveHeader(cameraName, isStreaming, status, onBack = onBack, onMenu = { showSettings = true })
 
+        // video card
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(horizontal = if (fullscreen) 0.dp else 12.dp)
                 .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(if (fullscreen) 0.dp else 18.dp))
                 .background(Color.Black)
         ) {
             AndroidView(
@@ -360,177 +469,168 @@ fun LiveViewScreen(
             if (aiEnabled && isStreaming) {
                 DetectionOverlay(detections, modifier = Modifier.fillMaxSize())
             }
+            if (aiEnabled && isStreaming && !detectionOk) {
+                Text(
+                    "Pothole detection not working",
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 40.dp)
+                        .clip(RoundedCornerShape(10.dp)).background(Color(0xFFB00020))
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
 
             if (isStreaming) {
-                RecBadge(modifier = Modifier.align(Alignment.TopStart).padding(12.dp))
-                Text(
-                    "boAt HIVE",
-                    color = Color.White.copy(alpha = 0.6f),
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.align(Alignment.BottomStart).padding(8.dp)
-                )
-            } else {
-                BoatHiveLogoPlaceholder(
-                    status = status,
-                    modifier = Modifier.align(Alignment.Center)
-                )
-            }
-        }
-
-        // These sit in the whitespace below the video, not on top of it — matching
-        // the reference app, where the feed itself stays clean and unobstructed.
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 12.dp, start = 16.dp, end = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                AiToggle(
-                    enabled = aiEnabled,
-                    isStreaming = isStreaming,
-                    stats = detectionStats,
-                    onToggle = { aiEnabled = it }
-                )
-                var voiceOn by remember { mutableStateOf(VoiceAlerts.isEnabled(context)) }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
-                    Switch(checked = voiceOn, onCheckedChange = { voiceOn = it; VoiceAlerts.setEnabled(context, it) })
-                    Text("Voice alerts (\"Pothole ahead\")", style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.padding(start = 10.dp))
+                // "● Live", time | date, boAt mark, full-screen button
+                Row(Modifier.align(Alignment.TopStart).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFFE5484D)))
+                    Text(if (recording) " Rec" else " Live", color = Color(0xFFE5484D), style = MaterialTheme.typography.labelMedium)
                 }
-                if (driveActive) {
-                    val speed = gps.speedKmh?.let { "%.0f km/h".format(it) } ?: "-- km/h"
-                    val position = gps.location?.let { "%.6f, %.6f".format(java.util.Locale.US, it.latitude, it.longitude) } ?: "no position yet"
-                    Text(
-                        "GPS: ${gps.status} · $speed · $position\nTrip: %d min · %.2f km · %d potholes".format(
-                            trip.durationS / 60, trip.distanceM / 1000, trip.potholes
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 4.dp, top = 6.dp)
-                    )
-                }
-                // Pothole reports and map during the drive. They open as full-screen panels ON TOP of
-                // the live view (not a new screen), so the stream, detection and trip keep running.
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
-                    OutlinedButton(onClick = { panel = "list" }) {
-                        Text("Potholes (${detectionStats.loggedPotholes})")
-                    }
-                    OutlinedButton(onClick = { panel = "map" }) { Text("Map") }
-                }
-
-                // Mini map during the drive: live position, route, known potholes.
-                var showMap by remember { mutableStateOf(false) }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
-                    Switch(checked = showMap, onCheckedChange = { showMap = it })
-                    Text("Show map", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 10.dp))
-                }
-                if (showMap) {
-                    val liveRoute by TripRecorder.routePoints.collectAsState()
-                    var mapPotholes by remember { mutableStateOf<List<com.boat.dashcamcompanion.detect.PotholeJson.Saved>>(emptyList()) }
-                    val logged = detectionStats.loggedPotholes
-                    LaunchedEffect(logged) {
-                        mapPotholes = withContext(Dispatchers.IO) {
-                            com.boat.dashcamcompanion.detect.PotholeJson.loadAll(context)
-                        }
-                    }
-                    PotholeMap(
-                        potholes = mapPotholes,
-                        route = liveRoute,
-                        me = gps.location,
-                        follow = true,
-                        onOpenReport = { id -> panel = "report:$id" },
-                        modifier = Modifier.fillMaxWidth().height(220.dp).padding(top = 6.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-                RecordControl(
-                    isStreaming = isStreaming,
-                    recording = recording,
-                    stats = recordStats,
-                    savedFolder = lastSavedFolder,
-                    onToggle = { toggleRecording() }
-                )
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                FloatingCircleButton(icon = Icons.Filled.Map, contentDescription = "Location") {
-                    comingSoon("Location")
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                FloatingCircleButton(icon = Icons.Filled.HelpOutline, contentDescription = "Help") {
-                    comingSoon("Help")
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.weight(1f))
-
-        if (showAdvanced) {
-            Text(
-                "$gatewayIp · $status",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-            )
-        } else if (status.startsWith("Error") || status.startsWith("No RTSP")) {
-            // Still surface real failures even in the clean view — silently hiding
-            // a broken connection would be worse than a stray debug line.
-            Text(
-                status,
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-            )
-        }
-
-        BottomToolbar(
-            isStreaming = isStreaming,
-            onPlaybackClick = { comingSoon("Playback") },
-            onRecordToggle = {
-                if (isStreaming) {
-                    client.stop()
-                    status = "Stopped"
-                } else {
-                    autoDetect()
-                }
-            },
-            onSnapshotClick = { takeSnapshot() },
-            onFoldClick = onBack,
-            onDownloadedFilesClick = { comingSoon("Downloaded files") },
-            onAudioRecordingClick = { comingSoon("Audio recording") }
-        )
-
-        if (showAdvanced) {
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                OutlinedTextField(
-                    value = manualUrl,
-                    onValueChange = { manualUrl = it },
-                    label = {
-                        Text(
-                            if (autoConnect) "Manual RTSP URL (rtsp://$gatewayIp/...)"
-                            else "PC stream URL, e.g. rtsp://192.168.1.20:8554/dashcam"
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Button(
-                    onClick = { if (manualUrl.isNotBlank()) play(manualUrl) },
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                Row(
+                    Modifier.align(Alignment.TopCenter).padding(top = 8.dp).clip(RoundedCornerShape(14.dp))
+                        .background(Color(0x99303030)).padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Connect to manual URL")
+                    Text(java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(now)),
+                        color = Color.White, style = MaterialTheme.typography.labelMedium)
+                    Box(Modifier.padding(horizontal = 8.dp).width(1.dp).height(14.dp).background(Color(0x88FFFFFF)))
+                    Text(java.text.SimpleDateFormat("dd-MM-yyyy", java.util.Locale.getDefault()).format(java.util.Date(now)),
+                        color = Color.White, style = MaterialTheme.typography.labelMedium)
                 }
+                Text("boAt", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(10.dp))
+            } else {
+                BoatHiveLogoPlaceholder(status = status, modifier = Modifier.align(Alignment.Center))
+            }
+            if (!pip && android.os.Build.VERSION.SDK_INT >= 26) Icon(
+                Icons.Filled.PictureInPictureAlt, "Picture in picture", tint = Color.White,
+                modifier = Modifier.align(Alignment.BottomStart).padding(8.dp).size(24.dp).clickable {
+                    (context as? android.app.Activity)?.enterPictureInPictureMode(
+                        android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational(16, 9)).build())
+                }
+            )
+            if (!pip) Icon(
+                if (fullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen, "Full screen", tint = Color.White,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).size(26.dp).clickable { fullscreenWish = !fullscreenWish }
+            )
+        }
 
-                if (log.isNotEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 140.dp)
-                            .padding(top = 12.dp)
-                            .verticalScroll(rememberScrollState())
-                    ) {
-                        log.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
-                    }
+        if (!fullscreen) {
+            if (status.startsWith("Error") || status.startsWith("No RTSP")) {
+                Text(status, color = Color(0xFFE5484D), style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp))
+                if (onTroubleshoot != null) {
+                    TextButton(onClick = onTroubleshoot, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Not connected? Troubleshoot") }
                 }
             }
+
+            // speed panel: latitude · speed gauge · longitude
+            Divider(Modifier.padding(top = 14.dp))
+            val camFix = camGps?.takeIf { now - it.timeMs < 5000 }
+            SpeedPanel(
+                speedKmh = camFix?.speedKmh ?: gps.speedKmh,
+                lat = camFix?.lat ?: gps.location?.latitude,
+                lon = camFix?.lon ?: gps.location?.longitude,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)
+            )
+            Divider()
+
+            // pothole detection strip (our feature, in the same style)
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp).clip(RoundedCornerShape(14.dp))
+                    .background(com.boat.dashcamcompanion.ui.theme.DashColors.Card).padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("AI pothole detection", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                    Text(
+                        if (driveActive) "%d potholes · %.1f km".format(detectionStats.loggedPotholes, trip.distanceM / 1000)
+                        else if (aiEnabled) "Waiting for the video" else "Off",
+                        style = MaterialTheme.typography.bodySmall, color = com.boat.dashcamcompanion.ui.theme.DashColors.TextSecondary
+                    )
+                }
+                Text("List", color = com.boat.dashcamcompanion.ui.theme.DashColors.Accent, style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.clickable { panel = "list" }.padding(horizontal = 10.dp, vertical = 6.dp))
+                Switch(checked = aiEnabled, onCheckedChange = { aiEnabled = it })
+            }
+
+            // action grid (design: Stop · Snapshot · Mic · Switch Cam / Trips · Recordings · Downloads · Settings)
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                LiveAction(if (cam.recording) "Stop" else "Record", null, recordDot = true, recordOn = cam.recording, enabled = cam.reachable && !camBusy) {
+                    val on = !cam.recording
+                    camAction("Record", { com.boat.dashcamcompanion.dashcam.DashcamControl.setRecording(context, on) },
+                        if (on) "Dashcam recording started" else "Dashcam recording stopped", "The dashcam didn't respond")
+                }
+                LiveAction("Snapshot", Icons.Outlined.PhotoCamera, enabled = !camBusy) {
+                    takeSnapshot()                                         // copy of the frame on the phone
+                    if (cam.reachable) camAction("Snapshot", { com.boat.dashcamcompanion.dashcam.DashcamControl.takePhoto(context) != null },
+                        "Photo taken by the dashcam (saved on its SD card)", "The dashcam couldn't take a photo")
+                }
+                LiveAction(if (cam.micOn) "Mic On" else "Mic Off", if (cam.micOn) Icons.Outlined.Mic else Icons.Outlined.MicOff,
+                    enabled = cam.reachable && !camBusy) {
+                    val on = !cam.micOn
+                    camAction("Mic", { com.boat.dashcamcompanion.dashcam.DashcamControl.setMic(context, on) },
+                        if (on) "Audio recording on" else "Audio recording off", "The dashcam didn't change the microphone")
+                }
+                LiveAction("Switch Cam", Icons.Outlined.Cameraswitch) {
+                    if (cam.reachable && !cam.hasRearCam) Toast.makeText(context, "No rear camera connected to this dashcam", Toast.LENGTH_SHORT).show()
+                    else switchSheet = true
+                }
+            }
+            Divider(Modifier.padding(horizontal = 16.dp))
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                LiveAction("Trips", Icons.Outlined.Map) { panel = "map" }
+                LiveAction("Recordings", Icons.Outlined.VideoLibrary) { if (onRecordings != null) onRecordings() else panel = "list" }
+                LiveAction("Downloads", Icons.Outlined.Download) { if (onDownloads != null) onDownloads() else comingSoon("Downloads from the dashcam") }
+                // Settings = dashcam settings (design); the live view's own options stay in the header menu
+                LiveAction("Settings", Icons.Outlined.Settings) { if (onDashcamSettings != null) onDashcamSettings() else showSettings = true }
+            }
+            if (isStreaming || recording || lastSavedFolder != null) {
+                RecordControl(isStreaming = isStreaming, recording = recording, stats = recordStats,
+                    savedFolder = lastSavedFolder, onToggle = { toggleRecording() })
+            }
+            Spacer(Modifier.height(16.dp))
         }
+    }
+
+    // Camera switch (dual / triple channel dashcams): Front / Rear / Both / Cabin
+    if (switchSheet) {
+        CameraSwitchSheet(onDismiss = { switchSheet = false }) { which, label ->
+            switchSheet = false
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) { com.boat.dashcamcompanion.dashcam.DashcamControl.switchCamera(context, which) || com.boat.dashcamcompanion.dashcam.DashcamApi.switchCamera(context, which) }
+                if (ok) {
+                    android.widget.Toast.makeText(context, "Switched to $label", android.widget.Toast.LENGTH_SHORT).show()
+                    client.stop(); autoDetect()               // reconnect: the camera changes the stream
+                } else android.widget.Toast.makeText(context,
+                    "This dashcam doesn't support switching cameras (front camera only, or not supported by its firmware)",
+                    android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    // Collision / impact reported by the dashcam (G-sensor) - the camera saves an event video
+    if (collisionAt != null) com.boat.dashcamcompanion.ui.DashPopup(
+        title = "Collision detected", tone = com.boat.dashcamcompanion.ui.PopupTone.ERROR,
+        message = "Your dashcam detected an impact at " + java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(collisionAt!!)) +
+            ". The event video is saved on the dashcam's SD card (Recordings → Dashcam SD card).",
+        primary = "Okay", onPrimary = { com.boat.dashcamcompanion.dashcam.DashcamControl.dismissCollision() }, onDismiss = { com.boat.dashcamcompanion.dashcam.DashcamControl.dismissCollision() },
+        secondary = if (onDownloads != null) "View" else null, onSecondary = { com.boat.dashcamcompanion.dashcam.DashcamControl.dismissCollision(); onDownloads?.invoke() })
+
+    // Settings sheet: the live view's options (pothole alerts, map, connection details)
+    if (showSettings) {
+        LiveSettingsSheet(
+            onDismiss = { showSettings = false },
+            aiEnabled = aiEnabled, onAi = { aiEnabled = it },
+            onPotholes = { showSettings = false; panel = "list" },
+            onMap = { showSettings = false; panel = "map" },
+            status = "$gatewayIp · $status",
+            manualUrl = manualUrl, onManualUrl = { manualUrl = it },
+            onConnectManual = { if (manualUrl.isNotBlank()) play(manualUrl) },
+            onReconnect = { if (isStreaming) { client.stop(); status = "Stopped" } else autoDetect() },
+            isStreaming = isStreaming,
+            log = log
+        )
     }
 
     // Panels over the live view (Dialog keeps the live view - and the drive - running underneath).
@@ -827,5 +927,143 @@ private fun saveSnapshot(context: Context, bitmap: Bitmap): Boolean {
         true
     } catch (e: Exception) {
         false
+    }
+}
+
+
+// ============================================================ live view parts (Figma design)
+
+@Composable
+private fun LiveHeader(name: String, streaming: Boolean, status: String, onBack: () -> Unit, onMenu: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(40.dp).clip(CircleShape).background(com.boat.dashcamcompanion.ui.theme.DashColors.Grey3F).clickable(onClick = onBack),
+            contentAlignment = Alignment.Center) { com.boat.dashcamcompanion.ui.theme.DashArrow(Color.White, rotation = 180f) }
+        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+            Text(name, style = MaterialTheme.typography.titleLarge, color = Color.White)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Wifi, null, tint = if (streaming) com.boat.dashcamcompanion.ui.theme.DashColors.Accent else Color.Gray,
+                    modifier = Modifier.size(14.dp))
+                Text(if (streaming) " Connected" else " " + status.take(28), style = MaterialTheme.typography.labelSmall,
+                    color = if (streaming) com.boat.dashcamcompanion.ui.theme.DashColors.Accent else Color.Gray)
+            }
+        }
+        Box(Modifier.size(40.dp).clip(CircleShape).background(com.boat.dashcamcompanion.ui.theme.DashColors.Grey3F).clickable(onClick = onMenu),
+            contentAlignment = Alignment.Center) { Icon(Icons.Outlined.GridView, "Options", tint = Color.White, modifier = Modifier.size(20.dp)) }
+    }
+}
+
+@Composable
+private fun SpeedPanel(speedKmh: Float?, lat: Double?, lon: Double?, modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Row(Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(60.dp))
+            .background(com.boat.dashcamcompanion.ui.theme.DashColors.Card), verticalAlignment = Alignment.CenterVertically) {
+            Coordinate(Icons.Outlined.Navigation, lat?.let { "%.6f N".format(java.util.Locale.US, it) } ?: "--", Modifier.weight(1f))
+            Spacer(Modifier.width(150.dp))
+            Coordinate(Icons.Outlined.NearMe, lon?.let { "%.6f E".format(java.util.Locale.US, it) } ?: "--", Modifier.weight(1f))
+        }
+        Box(Modifier.size(150.dp).clip(CircleShape).background(Color(0xFF26264A)), contentAlignment = Alignment.Center) {
+            Canvas(Modifier.size(132.dp)) {
+                val sw = 3.dp.toPx()
+                drawArc(Color(0xFFDDDDDD), 135f, 270f, false, style = androidx.compose.ui.graphics.drawscope.Stroke(sw, cap = androidx.compose.ui.graphics.StrokeCap.Round))
+                val r = size.minDimension / 2
+                for (i in 0..8) {
+                    val a = Math.toRadians((135 + i * 270.0 / 8))
+                    val c = center
+                    drawLine(Color(0xFFDDDDDD),
+                        androidx.compose.ui.geometry.Offset(c.x + (r - 14f) * Math.cos(a).toFloat(), c.y + (r - 14f) * Math.sin(a).toFloat()),
+                        androidx.compose.ui.geometry.Offset(c.x + (r - 4f) * Math.cos(a).toFloat(), c.y + (r - 4f) * Math.sin(a).toFloat()),
+                        strokeWidth = 2.dp.toPx())
+                }
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(speedKmh?.let { "%.0f".format(it) } ?: "--", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.SemiBold)
+                Text("KM/H", color = Color(0xFF9A9AB0), style = MaterialTheme.typography.labelSmall)
+                Text("Speed", color = Color(0xFFCCCCCC), style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Coordinate(icon: ImageVector, text: String, modifier: Modifier) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(44.dp).clip(CircleShape).background(com.boat.dashcamcompanion.ui.theme.DashColors.SubCard), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = Color.White, modifier = Modifier.size(22.dp))
+        }
+        Text(text, color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 8.dp))
+    }
+}
+
+@Composable
+private fun LiveAction(label: String, icon: ImageVector?, recordDot: Boolean = false, recordOn: Boolean = false,
+                       enabled: Boolean = true, onClick: () -> Unit) {
+    Column(Modifier.width(84.dp).clickable(enabled = enabled, onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(56.dp).clip(CircleShape).background(com.boat.dashcamcompanion.ui.theme.DashColors.Card), contentAlignment = Alignment.Center) {
+            if (recordDot) {
+                Box(Modifier.size(22.dp).clip(CircleShape).background(Color(0x55E5484D)), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(if (recordOn) 10.dp else 14.dp).clip(if (recordOn) RoundedCornerShape(2.dp) else CircleShape)
+                        .background(Color(0xFFE5484D)))
+                }
+            } else if (icon != null) Icon(icon, label, tint = Color.White, modifier = Modifier.size(26.dp))
+        }
+        Text(label, color = if (enabled) Color.White else Color.Gray, style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.padding(top = 8.dp))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LiveSettingsSheet(
+    onDismiss: () -> Unit, aiEnabled: Boolean, onAi: (Boolean) -> Unit, onPotholes: () -> Unit, onMap: () -> Unit,
+    status: String, manualUrl: String, onManualUrl: (String) -> Unit, onConnectManual: () -> Unit,
+    onReconnect: () -> Unit, isStreaming: Boolean, log: List<String>
+) {
+    val context = LocalContext.current
+    var voiceOn by remember { mutableStateOf(VoiceAlerts.isEnabled(context)) }
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = com.boat.dashcamcompanion.ui.theme.DashColors.Card) {
+        Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp).verticalScroll(rememberScrollState())) {
+            Text("Settings", style = MaterialTheme.typography.titleMedium, color = com.boat.dashcamcompanion.ui.theme.DashColors.Accent)
+            SettingRow("AI pothole detection", aiEnabled, onAi)
+            SettingRow("Voice alerts (\"Pothole ahead\")", voiceOn) { voiceOn = it; VoiceAlerts.setEnabled(context, it) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                OutlinedButton(onClick = onPotholes) { Text("Potholes") }
+                OutlinedButton(onClick = onMap) { Text("Pothole map") }
+                OutlinedButton(onClick = onReconnect) { Text(if (isStreaming) "Stop video" else "Reconnect") }
+            }
+            Text("Connection", style = MaterialTheme.typography.labelLarge, color = Color.White, modifier = Modifier.padding(top = 16.dp))
+            Text(status, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+            OutlinedTextField(value = manualUrl, onValueChange = onManualUrl, label = { Text("Manual RTSP URL") },
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+            Button(onClick = onConnectManual, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Connect to manual URL") }
+            if (log.isNotEmpty()) {
+                Column(Modifier.fillMaxWidth().heightIn(max = 140.dp).padding(top = 12.dp).verticalScroll(rememberScrollState())) {
+                    log.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = Color.Gray) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = MaterialTheme.typography.bodyLarge, color = Color.White, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CameraSwitchSheet(onDismiss: () -> Unit, onPick: (Int, String) -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = com.boat.dashcamcompanion.ui.theme.DashColors.Card) {
+        Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
+            Text("Camera Switch", style = MaterialTheme.typography.titleMedium, color = Color.White)
+            Text("Available on dashcams with a rear or cabin camera.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+            listOf(0 to "Front Cam", 1 to "Rear Cam", 2 to "Front + Rear", 3 to "Cabin Cam").forEach { (i, label) ->
+                Text(label, style = MaterialTheme.typography.bodyLarge, color = Color.White,
+                    modifier = Modifier.fillMaxWidth().clickable { onPick(i, label) }.padding(vertical = 14.dp))
+            }
+        }
     }
 }

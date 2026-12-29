@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import com.boat.dashcamcompanion.BuildConfig
 import com.boat.dashcamcompanion.detect.PotholeJson
 import com.boat.dashcamcompanion.vision.VisionVerifier
 import com.boat.dashcamcompanion.net.InternetConnection
@@ -64,6 +65,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -94,15 +97,46 @@ fun PotholeListScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
     var provider by remember { mutableStateOf(VisionVerifier.provider(context)) }
     var geminiKey by remember { mutableStateOf(VisionVerifier.geminiKey(context)) }
     var geminiModel by remember { mutableStateOf(VisionVerifier.geminiModel(context)) }
-    var autoCheck by remember { mutableStateOf(VisionVerifier.autoVerify(context)) }
+    var autoCheck by remember { mutableStateOf(VisionVerifier.geminiAutoUpload(context)) }
     val saveVisionSettings = {
         VisionVerifier.setProvider(context, provider)
         VisionVerifier.saveSettings(context, server, model)
         VisionVerifier.saveGeminiSettings(context, geminiKey, geminiModel, autoCheck)
     }
+    // Gemini consent: asked once, the first time auto-check is switched on or a key is saved.
+    var showGeminiConsent by remember { mutableStateOf(false) }
+    var pendingAfterConsent by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val runWithGeminiConsent = { action: () -> Unit ->
+        if (provider == "gemini" && !VisionVerifier.hasGeminiConsent(context) && (autoCheck || geminiKey.isNotBlank())) {
+            pendingAfterConsent = action
+            showGeminiConsent = true
+        } else action()
+    }
     var progress by remember { mutableStateOf<String?>(null) }
     var running by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    if (showGeminiConsent) {
+        AlertDialog(
+            onDismissRequest = { showGeminiConsent = false; pendingAfterConsent = null; autoCheck = VisionVerifier.geminiAutoUpload(context) },
+            title = { Text("Send photos to Google Gemini?") },
+            text = { Text("Pothole photos will be sent to Google Gemini to double-check them. Photos may show number plates or people.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    VisionVerifier.setGeminiConsent(context, true)
+                    showGeminiConsent = false
+                    val action = pendingAfterConsent; pendingAfterConsent = null
+                    action?.invoke()
+                }) { Text("Allow") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showGeminiConsent = false
+                    pendingAfterConsent = null
+                    autoCheck = VisionVerifier.geminiAutoUpload(context)
+                }) { Text("Don't allow") }
+            }
+        )
+    }
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
@@ -131,25 +165,27 @@ fun PotholeListScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                 Button(
                     enabled = !running && unchecked > 0,
                     onClick = {
-                        saveVisionSettings()
-                        running = true
-                        scope.launch {
-                            val todo = items.orEmpty().filter { it.event.visionProvider == null && it.photo != null }
-                            var ok = 0
-                            var failed = 0
-                            for ((i, saved) in todo.withIndex()) {
-                                progress = "Checking ${i + 1}/${todo.size} with ${VisionVerifier.activeModel(context)}…"
-                                try {
-                                    VisionVerifier.verify(context, saved); ok++
-                                } catch (e: Exception) {
-                                    failed++
-                                    progress = "Error: ${e.message}"
-                                    if (i == 0) break   // server not reachable: stop at once
+                        runWithGeminiConsent {
+                            saveVisionSettings()
+                            running = true
+                            scope.launch {
+                                val todo = items.orEmpty().filter { it.event.visionProvider == null && it.photo != null }
+                                var ok = 0
+                                var failed = 0
+                                for ((i, saved) in todo.withIndex()) {
+                                    progress = "Checking ${i + 1}/${todo.size} with ${VisionVerifier.activeModel(context)}…"
+                                    try {
+                                        VisionVerifier.verify(context, saved); ok++
+                                    } catch (e: Exception) {
+                                        failed++
+                                        progress = "Error: ${e.message}"
+                                        if (i == 0) break   // server not reachable: stop at once
+                                    }
                                 }
+                                if (failed == 0 || ok > 0) progress = "Checked $ok" + if (failed > 0) ", $failed failed" else ""
+                                running = false
+                                reloadKey++
                             }
-                            if (failed == 0 || ok > 0) progress = "Checked $ok" + if (failed > 0) ", $failed failed" else ""
-                            running = false
-                            reloadKey++
                         }
                     }
                 ) { Text(if (running) "Checking…" else "Verify with vision model ($unchecked)") }
@@ -159,13 +195,17 @@ fun PotholeListScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                 Text("Delete all potholes (clear test history)", color = MaterialTheme.colorScheme.error)
             }
             if (showVision) {
+                Text("Pothole locations are looked up with OpenStreetMap (Nominatim).",
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Vision model:", style = MaterialTheme.typography.labelLarge)
                     TextButton(onClick = { provider = "gemini"; saveVisionSettings() }) {
                         Text(if (provider == "gemini") "● Google Gemini (cloud)" else "○ Google Gemini (cloud)")
                     }
-                    TextButton(onClick = { provider = "ollama"; saveVisionSettings() }) {
-                        Text(if (provider == "ollama") "● Ollama (own PC)" else "○ Ollama (own PC)")
+                    if (BuildConfig.DEBUG) {
+                        TextButton(onClick = { provider = "ollama"; saveVisionSettings() }) {
+                            Text(if (provider == "ollama") "● Ollama (own PC)" else "○ Ollama (own PC)")
+                        }
                     }
                 }
                 if (provider == "gemini") {
@@ -175,21 +215,21 @@ fun PotholeListScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                     OutlinedTextField(geminiModel, { geminiModel = it }, label = { Text("Model, e.g. gemini-3.7-flash") },
                         singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Switch(checked = autoCheck, onCheckedChange = { autoCheck = it; saveVisionSettings() })
-                        Text("Check each new pothole automatically (when there is internet)",
+                        Switch(checked = autoCheck, onCheckedChange = { want -> autoCheck = want; runWithGeminiConsent { saveVisionSettings() } })
+                        Text("Upload each new pothole photo to Google automatically (off by default)",
                             style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 8.dp))
                     }
-                    Text("Photos are sent to Google for checking. Needs internet (mobile data works while on the dashcam's Wi-Fi).",
+                    Text("When off, photos are sent to Google only when you tap a check button. They may show people and number plates. Needs internet (mobile data works while on the dashcam's Wi-Fi).",
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    OutlinedTextField(server, { server = it }, label = { Text("Ollama server, e.g. http://192.168.20.186:11434") },
+                    OutlinedTextField(server, { server = it }, label = { Text("Ollama server, e.g. http://<server>:11434") },
                         singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(model, { model = it }, label = { Text("Vision model, e.g. qwen2.5vl:7b") },
                         singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
                     Text("The phone must be on the same network as the server (not the dashcam's Wi-Fi).",
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                TextButton(onClick = { saveVisionSettings(); progress = "Settings saved" }) { Text("Save settings") }
+                TextButton(onClick = { runWithGeminiConsent { saveVisionSettings(); progress = "Settings saved" } }) { Text("Save settings") }
             }
             progress?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp)) }
         }
@@ -417,9 +457,38 @@ private fun coords(lat: Double?, lon: Double?): String? =
 private fun compass(deg: Float): String =
     listOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")[(((deg % 360) + 360) % 360 / 45f + 0.5f).toInt() % 8]
 
-/** Street address from OpenStreetMap (Nominatim), only if it answers within 4 seconds. */
-private suspend fun fetchAddress(context: Context, lat: Double, lon: Double): String? = withContext(Dispatchers.IO) {
-    try {
+/** Street address, online fallback when there's no match in the offline places database. */
+private suspend fun fetchAddress(context: Context, lat: Double, lon: Double): String? = Nominatim.lookup(context, lat, lon)
+
+/**
+ * OpenStreetMap's Nominatim, within its usage policy: a descriptive User-Agent, at most one
+ * request per second (calls are queued, not dropped), and a cache so the same spot is never
+ * looked up twice. See https://operations.osmfoundation.org/policies/nominatim/
+ */
+internal object Nominatim {
+    private const val MIN_INTERVAL_MS = 1_000L
+    private val mutex = kotlinx.coroutines.sync.Mutex()
+    private val cache = HashMap<String, String?>()
+    private var lastCallMs = 0L
+
+    /** Points within ~1 m round to the same key, so repeat lookups of one pothole hit the cache. */
+    internal fun cacheKey(lat: Double, lon: Double): String = "%.5f,%.5f".format(Locale.US, lat, lon)
+
+    /** How long to wait before the next call so requests stay at most 1 per second. */
+    internal fun waitMs(nowMs: Long, lastCallMs: Long): Long = (MIN_INTERVAL_MS - (nowMs - lastCallMs)).coerceAtLeast(0)
+
+    suspend fun lookup(context: Context, lat: Double, lon: Double): String? = mutex.withLock {
+        val key = cacheKey(lat, lon)
+        if (cache.containsKey(key)) return@withLock cache[key]
+        val wait = waitMs(System.currentTimeMillis(), lastCallMs)
+        if (wait > 0) delay(wait)
+        lastCallMs = System.currentTimeMillis()
+        val address = withContext(Dispatchers.IO) { fetch(context, lat, lon) }
+        cache[key] = address
+        address
+    }
+
+    private fun fetch(context: Context, lat: Double, lon: Double): String? = try {
         val url = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&lat=$lat&lon=$lon&accept-language=en"
         // over a network with internet - not the dashcam's Wi-Fi the app is bound to
         val conn = InternetConnection.open(context, url).apply {

@@ -81,7 +81,7 @@ object FrameQualityEvaluator {
         val luminance = if (n > 0) total / n else 0f
         val clipped = if (n > 0) (dark + bright) / n else 0f
         val sharpness = if (samples > 0) edgeTotal / samples else 0f
-        val unusableExposure = clipped > 0.70f || luminance < 18f || luminance > 238f
+        val unusableExposure = clipped > 0.85f || luminance < 10f || luminance > 248f
         val score = if (unusableExposure) FrameQuality.UNUSABLE_SCORE
         else sharpness - abs(luminance - 115f) * 0.055f - clipped * 45f
         return FrameQuality(sharpness, luminance, clipped, score)

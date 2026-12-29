@@ -111,7 +111,7 @@ class PotholeEventLog(
     private val useGps: Boolean = true
 ) {
     /** Shown in the report, e.g. "Drive Mode (live dashcam)" or "Imported video". */
-    @Volatile var captureSource: String = "Drive Mode (live dashcam)"
+    @Volatile var captureSource: String = CaptureSource.LIVE_DASHCAM
     /** Detection model name, e.g. "YOLO11n FP32 (pothole_fp32.tflite)". */
     @Volatile var modelName: String = "YOLO11n"
     /** For imported videos: current position in the clip, ms. */
@@ -190,8 +190,8 @@ class PotholeEventLog(
     ) {
         if (confirmed.isEmpty()) return
         val nowMs = System.currentTimeMillis()
-        // GPS position at the moment the PICTURE was taken, not when the answer arrived: with
-        // Gemini (1-5 s) at 60 km/h the vehicle has moved on 15-80 m by then.
+        // GPS position at the moment the PICTURE was taken, not when the answer arrived: at
+        // 60 km/h the vehicle moves on about 8 m in the 0.5 s a check takes.
         val fix = if (useGps) LocationTracker.fixNearWithAge(capturedAtMs) else null
         if (useGps) gpsStatus = LocationTracker.state.value.status
         val location = fix?.first
@@ -237,6 +237,27 @@ class PotholeEventLog(
                         PotholeJson.recordRevisit(known.folder, known.eventId, nowMs, det.confidence)
                         VoiceAlerts.onPotholeSeen(context, sizeOf(listOf(det)) == "large")
                         Log.i(TAG, "known pothole ${known.reportId} seen again on this drive")
+                    }
+                    continue
+                }
+
+                // Same pothole logged moments ago in THIS session (the visual track briefly
+                // dropped - e.g. a missed frame): merge into it rather than logging a new one, so
+                // one physical pothole gives one alert even without GPS to tell them apart.
+                val recent = events.filter { isSamePothole(it, location, nowMs) }.maxByOrNull { it.lastSeenMs }
+                if (recent != null) {
+                    newTrack.eventId = recent.id
+                    val i = events.indexOfFirst { it.id == recent.id }
+                    if (i >= 0) {
+                        val e = events[i]
+                        events[i] = e.copy(
+                            lastSeenMs = nowMs,
+                            seenCount = e.seenCount + 1,
+                            maxConfidence = max(e.maxConfidence, det.confidence),
+                            lat = if (betterFix(location, e)) location!!.latitude else e.lat,
+                            lon = if (betterFix(location, e)) location!!.longitude else e.lon,
+                            accuracyM = if (betterFix(location, e)) location!!.accuracy else e.accuracyM
+                        )
                     }
                     continue
                 }
@@ -379,27 +400,6 @@ class PotholeEventLog(
 
     // ---------------------------------------------------------------- dedup rules
 
-    private fun isSamePothole(prior: PotholeEvent, location: Location?, nowMs: Long): Boolean {
-        val secondsSince = (nowMs - prior.lastSeenMs) / 1000.0
-        // Seen continuously (consecutive checks while approaching it) → same pothole.
-        if (secondsSince <= SAME_SIGHTING_S) return true
-
-        val priorLat = prior.lat
-        val priorLon = prior.lon
-        if (location == null || priorLat == null || priorLon == null) {
-            // Without GPS we can only merge by time.
-            return secondsSince <= NO_GPS_MERGE_S
-        }
-        val distance = distanceMeters(location.latitude, location.longitude, priorLat, priorLon)
-        val headingKnown = location.hasBearing() && prior.bearingDeg != null
-        val radius = if (headingKnown) ADJACENT_RADIUS_M else MISSING_HEADING_RADIUS_M
-        if (distance > radius) return false
-        if (headingKnown && headingDifference(location.bearing, prior.bearingDeg!!) > MAX_HEADING_DIFF_DEG) {
-            return false // opposite side / direction of the road
-        }
-        return true
-    }
-
     private fun betterFix(location: Location?, e: PotholeEvent): Boolean =
         location != null && location.hasAccuracy() &&
             (e.accuracyM == null || location.accuracy < e.accuracyM)
@@ -481,6 +481,33 @@ class PotholeEventLog(
         fun headingDifference(a: Float, b: Float): Float {
             val d = abs(a - b) % 360f
             return if (d > 180f) 360f - d else d
+        }
+
+        /**
+         * Whether a just-detected box is the same physical pothole as [prior] (a dropped visual
+         * track, not a new one). Seen within [SAME_SIGHTING_S] always counts, whatever the GPS
+         * says; beyond that, without a fix it is a match only within [NO_GPS_MERGE_S] (time alone);
+         * with one, it must also be within range and heading.
+         */
+        internal fun isSamePothole(prior: PotholeEvent, location: Location?, nowMs: Long): Boolean {
+            val secondsSince = (nowMs - prior.lastSeenMs) / 1000.0
+            // Seen continuously (consecutive checks while approaching it) → same pothole.
+            if (secondsSince <= SAME_SIGHTING_S) return true
+
+            val priorLat = prior.lat
+            val priorLon = prior.lon
+            if (location == null || priorLat == null || priorLon == null) {
+                // Without GPS we can only merge by time.
+                return secondsSince <= NO_GPS_MERGE_S
+            }
+            val distance = distanceMeters(location.latitude, location.longitude, priorLat, priorLon)
+            val headingKnown = location.hasBearing() && prior.bearingDeg != null
+            val radius = if (headingKnown) ADJACENT_RADIUS_M else MISSING_HEADING_RADIUS_M
+            if (distance > radius) return false
+            if (headingKnown && headingDifference(location.bearing, prior.bearingDeg!!) > MAX_HEADING_DIFF_DEG) {
+                return false // opposite side / direction of the road
+            }
+            return true
         }
     }
 }

@@ -183,7 +183,11 @@ fun DashCheckRow(title: String, checked: Boolean, enabled: Boolean = true, divid
 
 /** Green pill CTA (48 dp, radius 24) with the label on the left and a dark circle with "↗" on the right. */
 @Composable
-fun DashPrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+fun DashPrimaryButton(
+    text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
+    /** false = "↗" in a grey circle (Safety); true = white "→" in a dark circle (Feedback, Logout) */
+    straightArrow: Boolean = false
+) {
     Row(
         modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(24.dp))
             .background(if (enabled) DashColors.Accent else DashColors.Grey3F)
@@ -193,8 +197,9 @@ fun DashPrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Mo
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Text(text, style = DashType.Button)
-        Box(Modifier.size(40.dp).clip(CircleShape).background(DashColors.Card), contentAlignment = Alignment.Center) {
-            DashArrow(DashColors.Accent, rotation = -45f)
+        Box(Modifier.size(40.dp).clip(CircleShape).background(if (straightArrow) Color(0xFF181818) else DashColors.Card),
+            contentAlignment = Alignment.Center) {
+            if (straightArrow) DashArrow(DashColors.Text, rotation = 0f) else DashArrow(DashColors.Accent, rotation = -45f)
         }
     }
 }

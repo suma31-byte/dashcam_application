@@ -32,6 +32,15 @@ data class DetectionStats(
     val source: String = ""
 )
 
+/** No frame analysed for this long - stream/decoder has stalled. */
+internal const val DETECTION_STALL_MS = 5_000L
+/** This many consecutive inference failures in a row - the detector itself is broken. */
+internal const val DETECTION_ERROR_STREAK_LIMIT = 3
+
+/** True unless frames have stopped arriving or the detector keeps failing (see [FrameDetectionLoop.detectionOk]). */
+internal fun isDetectionHealthy(elapsedSinceLastFrameMs: Long, errorStreak: Int): Boolean =
+    elapsedSinceLastFrameMs < DETECTION_STALL_MS && errorStreak < DETECTION_ERROR_STREAK_LIMIT
+
 /**
  * Every [intervalMs]: gets the road strip of the current video frame, checks its quality, runs the
  * detector on a background thread and publishes the boxes (as fractions of the FULL frame) for
@@ -70,6 +79,14 @@ class FrameDetectionLoop(
 
     private val _stats = MutableStateFlow(DetectionStats())
     val stats: StateFlow<DetectionStats> = _stats
+
+    /**
+     * False when no frames have been analysed for [STALL_MS], or the detector has failed
+     * [ERROR_STREAK_LIMIT] times in a row - so a Live View banner can tell the driver detection
+     * has stopped working. True again as soon as a frame is analysed normally.
+     */
+    private val _detectionOk = MutableStateFlow(true)
+    val detectionOk: StateFlow<Boolean> = _detectionOk
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -185,7 +202,19 @@ class FrameDetectionLoop(
         val inferenceTimes = ArrayList<Long>()
         val sessionStart = SystemClock.elapsedRealtime()
         var checks = 0
+        var errorStreak = 0
+        var lastAnalysedMs = SystemClock.elapsedRealtime()
+        // Catches an inference crash instead of letting it kill the whole loop silently; repeated
+        // failures count towards [_detectionOk].
+        fun runDetector(bmp: Bitmap): List<Detection>? = try {
+            detector.detect(bmp).also { errorStreak = 0 }
+        } catch (e: Exception) {
+            errorStreak++
+            Log.w(TAG, "inference failed ($errorStreak in a row): ${e.message}")
+            null
+        }
         _detections.value = emptyList()
+        _detectionOk.value = true
         confirmer?.reset()
         eventLog?.start()
         try {
@@ -193,10 +222,11 @@ class FrameDetectionLoop(
                 val cycleStart = SystemClock.elapsedRealtime()
                 val strip = capture()
                 // When the picture was taken - used for the pothole's GPS position, because a slow
-                // detector (Gemini: seconds) answers when the vehicle has already moved on.
+                // detector answers when the vehicle has already moved on.
                 val capturedAtMs = System.currentTimeMillis()
                 if (strip != null) frameTap?.let { tap -> try { tap(strip) } catch (_: Exception) {} }
                 if (strip != null) {
+                    lastAnalysedMs = SystemClock.elapsedRealtime()
                     val inferenceStart = SystemClock.elapsedRealtime()
                     val (quality, raw) = withContext(Dispatchers.Default) {
                         val q = FrameQualityEvaluator.evaluate(strip)
@@ -206,10 +236,10 @@ class FrameDetectionLoop(
                             q.luminance < LowLightEnhancer.DARK_LUMINANCE -> {
                                 lowLightFrames++
                                 val bright = LowLightEnhancer.enhance(strip, q.luminance)
-                                try { q to detector.detect(bright) } finally { bright.recycle() }
+                                try { q to runDetector(bright) } finally { bright.recycle() }
                             }
                             q.unusableExposure || q.sharpness < minSharpness -> q to null
-                            else -> q to detector.detect(strip)
+                            else -> q to runDetector(strip)
                         }
                     }
                     val now = SystemClock.elapsedRealtime()
@@ -268,6 +298,8 @@ class FrameDetectionLoop(
                         source = sourceName()
                     )
                 }
+                val ok = isDetectionHealthy(SystemClock.elapsedRealtime() - lastAnalysedMs, errorStreak)
+                if (_detectionOk.value != ok) _detectionOk.value = ok
                 // At speed: no extra wait between checks - check as often as the phone can.
                 val fast = (com.boat.dashcamcompanion.drive.LocationTracker.state.value.speedKmh ?: 0f) >= FAST_KMH
                 val wait = if (fast && intervalMs <= 250L) 10L else intervalMs - (SystemClock.elapsedRealtime() - cycleStart)
@@ -277,6 +309,7 @@ class FrameDetectionLoop(
             logSessionSummary(sourceName(), sessionStart, checks, skipped, inferenceTimes, lowLightFrames)
             _detections.value = emptyList()
             _stats.value = DetectionStats()
+            _detectionOk.value = true
             confirmer?.reset()
             eventLog?.stop()
         }

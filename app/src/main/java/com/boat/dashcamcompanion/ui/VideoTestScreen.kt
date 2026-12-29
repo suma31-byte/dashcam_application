@@ -27,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.foundation.clickable
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,6 +40,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -78,10 +82,12 @@ fun VideoTestScreen(onBack: () -> Unit) {
     // The on-screen player's prepared file (it follows fileSource's position).
     var preparedUri by remember { mutableStateOf<Uri?>(null) }
     var aiEnabled by remember { mutableStateOf(true) }
-    var useInt8 by remember { mutableStateOf(false) }
+    var useInt8 by remember { mutableStateOf(true) }   // INT8 by default (faster on the phone)
     // On: log potholes at the phone's GPS position and record a trip - use with a mock-location
     // app (e.g. Lockito) to test GPS features at a desk. Off: potholes merged by time only.
     var useGps by remember { mutableStateOf(false) }
+    // GPS read from the dashcam video's overlay text (a replay can warn about potholes saved on live drives)
+    var videoGps by remember { mutableStateOf(false) }
     var voiceOn by remember { mutableStateOf(VoiceAlerts.isEnabled(context)) }
 
     val pickVideo = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -107,9 +113,9 @@ fun VideoTestScreen(onBack: () -> Unit) {
         )
     }
     // The phone is not moving during a video test, so merge sightings by time, not GPS.
-    val potholeLog = remember(useGps) {
-        PotholeEventLog(context.applicationContext, useGps = useGps).apply {
-            captureSource = "Imported video"
+    val potholeLog = remember(useGps, videoGps) {
+        PotholeEventLog(context.applicationContext, useGps = useGps || videoGps).apply {
+            captureSource = com.boat.dashcamcompanion.detect.CaptureSource.VIDEO_TEST
             videoOffsetMs = { if (surfaceReady) playerPositionMs() else fileSource.positionMs }
         }
     }
@@ -117,14 +123,23 @@ fun VideoTestScreen(onBack: () -> Unit) {
     val detectionLoop = remember(detector, potholeLog) {
         FrameDetectionLoop(
             detector = detector,
-            confirmer = PotholeConfirmer(),   // 2-of-3 frame confirmation (relaxed at speed)
+            intervalMs = 250L,
+            confirmer = PotholeConfirmer(),
             eventLog = potholeLog
         )
     }
     DisposableEffect(detector) { onDispose { detector.close() } }
 
     // The trip continues while the screen is off (the file keeps being decoded in the background).
-    val tripActive = useGps && aiEnabled && sourceUri != null
+    val tripActive = (useGps || videoGps) && aiEnabled && sourceUri != null
+    // video GPS: the reader gets each analysed frame; the phone's own GPS is ignored meanwhile
+    val gpsReader = remember { com.boat.dashcamcompanion.drive.VideoGpsReader() }
+    DisposableEffect(videoGps, detectionLoop) {
+        LocationTracker.videoSource = videoGps
+        detectionLoop.frameTap = if (videoGps) ({ bmp -> gpsReader.onFrame(bmp) }) else null
+        onDispose { LocationTracker.videoSource = false; detectionLoop.frameTap = null }
+    }
+    DisposableEffect(Unit) { onDispose { gpsReader.close() } }
     DisposableEffect(tripActive) {
         if (tripActive) TripRecorder.start(context.applicationContext)
         onDispose { if (tripActive) TripRecorder.stop() }
@@ -284,6 +299,8 @@ fun VideoTestScreen(onBack: () -> Unit) {
             )
             if (aiEnabled && started) {
                 DetectionOverlay(detections, modifier = Modifier.fillMaxSize())
+                // the analysed frame with its boxes: exact position (the live boxes lag ~0.5 s behind)
+                AnalysedFrameInset(detectionLoop, Modifier.align(Alignment.BottomStart).padding(6.dp))
             }
             if (videoUri == null) {
                 Text(
@@ -338,7 +355,12 @@ fun VideoTestScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(16.dp))
             SettingSwitch("AI pothole detection", aiEnabled) { aiEnabled = it }
             SettingSwitch("Use INT8 model (off = FP32)", useInt8) { useInt8 = it }
-            SettingSwitch("Use phone GPS + trip log (for mock-location tests)", useGps) { useGps = it }
+            SettingSwitch("Use phone GPS + trip log (for mock-location tests)", useGps) { useGps = it; if (it) videoGps = false }
+            SettingSwitch("GPS from the video (dashcam overlay) - warns about potholes from live drives", videoGps) { videoGps = it; if (it) useGps = false }
+            if (videoGps) Text(
+                "Reads the position and speed printed on the dashcam video. Fixes read: ${gpsReader.fixes} · " +
+                    (gps.location?.let { "%.5f, %.5f · %s".format(it.latitude, it.longitude, gps.speedKmh?.let { s -> "%.0f km/h".format(s) } ?: "") } ?: "waiting"),
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 8.dp))
             SettingSwitch("Voice alerts (\"Pothole ahead\")", voiceOn) { voiceOn = it; VoiceAlerts.setEnabled(context, it) }
 
             Spacer(Modifier.height(12.dp))
@@ -378,5 +400,32 @@ private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
         Switch(checked = checked, onCheckedChange = onChange)
         Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 10.dp))
+    }
+}
+
+
+/** Small picture of the frame the model analysed, with its boxes drawn exactly; shown for 2.5 s. */
+@Composable
+private fun AnalysedFrameInset(loop: com.boat.dashcamcompanion.detect.FrameDetectionLoop, modifier: Modifier) {
+    val hit by loop.lastHit.collectAsState()
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(hit) { while (true) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(250) } }
+    val h = hit ?: return
+    if (now - h.atMs > 2500) return
+    val clearBoxes = h.boxes.filter { it.confidence >= ALERT_CONFIDENCE }   // red only, like the live view
+    if (clearBoxes.isEmpty()) return
+    Box(modifier.width(170.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp)).background(Color.Black)) {
+        androidx.compose.foundation.Image(h.frame.asImageBitmap(), "Analysed frame", modifier = Modifier.fillMaxWidth(),
+            contentScale = androidx.compose.ui.layout.ContentScale.FillWidth)
+        androidx.compose.foundation.Canvas(Modifier.matchParentSize()) {
+            clearBoxes.forEach { b ->
+                drawRect(Color(0xFFFF3B30),
+                    topLeft = androidx.compose.ui.geometry.Offset(b.left * size.width, b.top * size.height),
+                    size = androidx.compose.ui.geometry.Size((b.right - b.left) * size.width, (b.bottom - b.top) * size.height),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()))
+            }
+        }
+        Text("analysed frame", color = Color.White, style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.align(Alignment.TopStart).background(Color(0x88000000)).padding(horizontal = 4.dp))
     }
 }

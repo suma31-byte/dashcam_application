@@ -11,7 +11,7 @@ import kotlin.math.pow
 
 object LowLightEnhancer {
     /** Frames darker than this (mean luminance 0..255) are enhanced. */
-    const val DARK_LUMINANCE = 80f
+    const val DARK_LUMINANCE = 100f
     private const val TARGET_LUMINANCE = 115f
 
     /**

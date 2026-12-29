@@ -56,7 +56,29 @@ class RtspH264Client(private val onStatus: (String) -> Unit) {
     private val pendingAccessUnits = java.util.concurrent.ConcurrentLinkedQueue<AccessUnit>()
     private val freeInputBuffers = java.util.concurrent.ConcurrentLinkedQueue<Int>()
     private val feedLock = Any()
-    private val maxPendingAccessUnits = 6 // cap so a slow decoder can't build unbounded latency
+    private val maxPendingAccessUnits = 10 // cap so a slow decoder can't build unbounded latency
+
+    // When the decoder falls behind, dropping ONE frame breaks every following P-frame (they
+    // depend on it): the picture smears or freezes until the next key frame - the visible
+    // "break". Instead the whole backlog is dropped and decoding resumes cleanly at the next
+    // key frame. Counters below go to the log every 5 s to diagnose any remaining breaks.
+    @Volatile private var waitingForKeyFrame = false
+    @Volatile private var statDroppedFrames = 0
+    @Volatile private var statLateFrames = 0
+    @Volatile private var statRendered = 0
+    @Volatile private var statMaxGapMs = 0L
+
+    private fun isKeyFrame(annexB: ByteArray): Boolean {
+        var i = 0
+        while (i + 4 < annexB.size) {
+            if (annexB[i] == 0.toByte() && annexB[i + 1] == 0.toByte() && annexB[i + 2] == 1.toByte()) {
+                val t = annexB[i + 3].toInt() and 0x1F
+                if (t == 5 || t == 7) return true          // IDR slice or SPS (precedes an IDR)
+                i += 3
+            } else i++
+        }
+        return false
+    }
 
     private fun postStatus(message: String) {
         mainHandler.post { onStatus(message) }
@@ -178,6 +200,7 @@ class RtspH264Client(private val onStatus: (String) -> Unit) {
             try { H264Utils.stripStartCode(Base64.decode(it, Base64.DEFAULT)) } catch (e: Exception) { null }
         }
         firstFrameLogged = false
+        waitingForKeyFrame = false
         Log.i(TAG, "SDP: aggregate=$aggregateUrl track=$trackUrl session=$session paramSetSizes=${paramSets.map { it.size }}")
         val mediaCodec = MediaCodec.createDecoderByType("video/avc")
         val format = MediaFormat.createVideoFormat("video/avc", 1280, 720)
@@ -215,11 +238,17 @@ class RtspH264Client(private val onStatus: (String) -> Unit) {
                     firstFrameLogged = true
                     Log.i(TAG, "first decoded frame (size=${info.size} flags=${info.flags})")
                 }
-                // Render at the scheduled time (derived from the camera's own RTP
-                // clock below), not "immediately" — immediate rendering is what threw
-                // away all timing information and let network jitter reach the screen
-                // directly as juddery playback.
-                try { codec.releaseOutputBuffer(index, info.presentationTimeUs * 1000) } catch (e: Exception) {
+                // Render at the scheduled time (derived from the camera's own RTP clock), so
+                // network jitter doesn't reach the screen. A frame whose time has already
+                // passed (it arrived late, e.g. after a Wi-Fi hiccup) is shown NOW: released
+                // with a past timestamp, Android silently drops it, and a burst of late frames
+                // after a stall would then show as a frozen picture.
+                try {
+                    val renderNs = info.presentationTimeUs * 1000
+                    if (renderNs <= System.nanoTime() + 2_000_000L) { statLateFrames++; codec.releaseOutputBuffer(index, true) }
+                    else codec.releaseOutputBuffer(index, renderNs)
+                    statRendered++
+                } catch (e: Exception) {
                     Log.w(TAG, "releaseOutputBuffer failed", e)
                 }
             }
@@ -279,6 +308,7 @@ class RtspH264Client(private val onStatus: (String) -> Unit) {
         var otherChannelPackets = 0
         var accessUnitCount = 0
         var lastStatsMs = android.os.SystemClock.elapsedRealtime()
+        var lastAuCount = 0
 
         while (running) {
             val nowMs = android.os.SystemClock.elapsedRealtime()
@@ -286,11 +316,23 @@ class RtspH264Client(private val onStatus: (String) -> Unit) {
                 lastKeepAliveMs = nowMs
                 sendKeepAlive() // the reply arrives as text between '$' frames and is skipped below
             }
-            if (nowMs - lastStatsMs >= 2000) {
+            if (nowMs - lastStatsMs >= 5000) {
+                val secs = (nowMs - lastStatsMs) / 1000.0
                 lastStatsMs = nowMs
-                Log.i(TAG, "rtp: videoPackets=$packetCount otherChannelPackets=$otherChannelPackets accessUnits=$accessUnitCount")
+                // fps in = frames received; shown = frames rendered; late = shown immediately because
+                // they arrived late; dropped = skipped to resync at a key frame; maxGap = longest wait
+                // for data from the camera (Wi-Fi stall if >500 ms)
+                Log.i(TAG, "stream: in %.1f fps, shown %.1f fps, late %d, dropped %d, maxGap %d ms, queue %d".format(
+                    (accessUnitCount - lastAuCount) / secs, statRendered / secs, statLateFrames, statDroppedFrames,
+                    statMaxGapMs, pendingAccessUnits.size))
+                lastAuCount = accessUnitCount
+                statRendered = 0; statLateFrames = 0; statDroppedFrames = 0; statMaxGapMs = 0
             }
+            val readStart = android.os.SystemClock.elapsedRealtime()
             val marker = input.read()
+            val gap = android.os.SystemClock.elapsedRealtime() - readStart
+            if (gap > statMaxGapMs) statMaxGapMs = gap
+            if (gap > 700) Log.w(TAG, "no data from the camera for $gap ms (Wi-Fi stall)")
             if (marker == -1) break
             if (marker != 0x24) continue // '$' marks an interleaved binary frame
 
@@ -401,8 +443,20 @@ class RtspH264Client(private val onStatus: (String) -> Unit) {
         // Drop the oldest queued frame, not the newest, if the decoder falls behind —
         // keeps us feeding the freshest available frame instead of letting a backlog
         // of stale ones grow into a widening lag.
-        while (pendingAccessUnits.size >= maxPendingAccessUnits) {
-            pendingAccessUnits.poll()
+        if (waitingForKeyFrame) {
+            if (unit.ptsUs != 0L && !isKeyFrame(unit.data)) { statDroppedFrames++; return }
+            waitingForKeyFrame = false
+            Log.i(TAG, "resumed at key frame")
+        }
+        if (pendingAccessUnits.size >= maxPendingAccessUnits) {
+            // decoder fell behind: drop the whole backlog and restart cleanly at the next key frame
+            statDroppedFrames += pendingAccessUnits.size
+            pendingAccessUnits.clear()
+            if (!isKeyFrame(unit.data)) {
+                waitingForKeyFrame = true; statDroppedFrames++
+                Log.w(TAG, "decoder fell behind - waiting for the next key frame")
+                return
+            }
         }
         pendingAccessUnits.add(unit)
         pumpPendingAccessUnits(mediaCodec)

@@ -27,9 +27,6 @@ import kotlin.math.min
  * Real pothole detector: runs the fine-tuned YOLO11n model (.tflite, exported by Ultralytics)
  * on the road strip and returns boxes as fractions of the strip, as [PotholeDetector] expects.
  *
- * Drop-in replacement for DummyDetector:
- *     DummyDetector()  ->  TflitePotholeDetector(context)
- *
  * The model file must be in app/src/main/assets/ (default name: pothole_fp32.tflite).
  * The model is loaded on the first detect() call, on the detection thread.
  */
@@ -88,6 +85,7 @@ class TflitePotholeDetector(
         private val channelsFirst: Boolean     // output [1, 5, 8400] (true) or [1, 8400, 5]
         private val numChannels: Int           // 4 box values + number of classes
         private val numAnchors: Int
+        private val endToEnd: Boolean          // YOLO26-style output: finished boxes, no NMS needed
         private var coordsNormalized: Boolean? = null
 
         private val inputBuffer: ByteBuffer
@@ -134,6 +132,9 @@ class TflitePotholeDetector(
             channelsFirst = outShape[1] < outShape[2]
             numChannels = if (channelsFirst) outShape[1] else outShape[2]
             numAnchors = if (channelsFirst) outShape[2] else outShape[1]
+            // YOLO26 (and other NMS-free "end-to-end" exports) give finished boxes:
+            // [1, up to ~300, 6] = x1, y1, x2, y2, score, class. YOLO11 gives [1, 4 + classes, 8400].
+            endToEnd = !channelsFirst && numAnchors <= 1000 && numChannels == 6
 
             inputBuffer = ByteBuffer.allocateDirect(4 * inputSize * inputSize * 3)
                 .order(ByteOrder.nativeOrder())
@@ -145,7 +146,8 @@ class TflitePotholeDetector(
 
             Log.i(TAG, "Model loaded: $modelAsset input=${inShape.contentToString()} " +
                     "layout=${if (nchwInput) "NCHW" else "NHWC"} " +
-                    "output=${outShape.contentToString()} gpu=${gpuDelegate != null}")
+                    "output=${outShape.contentToString()} format=${if (endToEnd) "end-to-end (YOLO26)" else "anchors (YOLO11)"} " +
+                    "gpu=${gpuDelegate != null}")
         }
 
         fun run(frame: Bitmap): List<Detection> {
@@ -195,6 +197,8 @@ class TflitePotholeDetector(
             outputBuffer.rewind()
             outputBuffer.asFloatBuffer().get(output)
 
+            if (endToEnd) return decodeEndToEnd(fw, fh, s, scale, padX, padY)
+
             if (coordsNormalized == null) {
                 var mx = 0f
                 for (i in 0 until numAnchors) mx = max(mx, value(0, i))
@@ -232,6 +236,30 @@ class TflitePotholeDetector(
             return nms(boxes).map { b ->
                 Detection(b[0] / fw, b[1] / fh, b[2] / fw, b[3] / fh, b[4])
             }
+        }
+
+        /** YOLO26-style output: each row is x1, y1, x2, y2, score, class (pixels or 0..1). */
+        private fun decodeEndToEnd(fw: Float, fh: Float, s: Float, scale: Float, padX: Float, padY: Float): List<Detection> {
+            if (coordsNormalized == null) {
+                var mx = 0f
+                for (i in 0 until numAnchors) if (value(4, i) > 0f) mx = max(mx, value(2, i))
+                coordsNormalized = mx in 0.0001f..2f
+            }
+            val k = if (coordsNormalized == true) s else 1f
+            val boxes = ArrayList<FloatArray>()
+            for (i in 0 until numAnchors) {
+                val score = value(4, i)
+                if (score < confThreshold) continue
+                val x1 = ((value(0, i) * k - padX) / scale).coerceIn(0f, fw)
+                val y1 = ((value(1, i) * k - padY) / scale).coerceIn(0f, fh)
+                val x2 = ((value(2, i) * k - padX) / scale).coerceIn(0f, fw)
+                val y2 = ((value(3, i) * k - padY) / scale).coerceIn(0f, fh)
+                if (x2 - x1 < 2f || y2 - y1 < 2f) continue
+                boxes.add(floatArrayOf(x1, y1, x2, y2, score))
+            }
+            if (debug) Log.d(TAG, "end-to-end: ${boxes.size} boxes")
+            // the model already removed duplicates; NMS here only guards against overlaps
+            return nms(boxes).map { b -> Detection(b[0] / fw, b[1] / fh, b[2] / fw, b[3] / fh, b[4]) }
         }
 
         private fun saveDebugImage(bmp: Bitmap) {

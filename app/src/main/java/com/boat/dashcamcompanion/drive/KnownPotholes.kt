@@ -3,12 +3,14 @@ package com.boat.dashcamcompanion.drive
 import android.content.Context
 import android.location.Location
 import android.util.Log
+import com.boat.dashcamcompanion.detect.CaptureSource
 import com.boat.dashcamcompanion.detect.PotholeJson
 import java.io.File
 import kotlin.math.abs
 
 /**
- * Potholes saved on EARLIER drives (all sessions on this phone), so that:
+ * Potholes saved on EARLIER live drives (all sessions on this phone; never Video Test or the PC
+ * test stream), so that:
  *  - a pothole seen again on a later drive updates its existing record ("seen on 5 drives")
  *    instead of being saved again (PotholeEventLog), and
  *  - advance warnings know where potholes are (AdvanceWarnings).
@@ -37,17 +39,20 @@ object KnownPotholes {
     /** Reloads from the saved files (call from a background thread). */
     fun reload(context: Context) {
         items = try {
-            PotholeJson.loadAll(context).mapNotNull { s ->
-                val e = s.event
-                if (e.lat == null || e.lon == null) null
-                else Known(e.reportId, s.folder, e.id, e.lat, e.lon, e.bearingDeg, e.firstSeenMs,
-                    rejected = e.assessment?.startsWith("undamaged") == true)
-            }
+            fromSaved(PotholeJson.loadAll(context))
         } catch (e: Exception) {
             Log.w(TAG, "could not load saved potholes", e)
             emptyList()
         }
         Log.i(TAG, "${items.size} known potholes loaded")
+    }
+
+    /** The saved potholes that count as known: from a live drive and with a GPS position. */
+    internal fun fromSaved(saved: List<PotholeJson.Saved>): List<Known> = saved.mapNotNull { s ->
+        val e = s.event
+        if (!CaptureSource.isLiveDrive(e.captureSource) || e.lat == null || e.lon == null) null
+        else Known(e.reportId, s.folder, e.id, e.lat, e.lon, e.bearingDeg, e.firstSeenMs,
+            rejected = e.assessment?.startsWith("undamaged") == true)
     }
 
     fun all(): List<Known> = items

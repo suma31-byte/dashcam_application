@@ -3,6 +3,7 @@ package com.boat.dashcamcompanion.drive
 import android.content.Context
 import android.location.Location
 import android.util.Log
+import com.boat.dashcamcompanion.detect.CaptureSource
 import com.boat.dashcamcompanion.detect.PotholeEvent
 import kotlin.math.abs
 
@@ -10,6 +11,8 @@ import kotlin.math.abs
  * Advance warning for potholes that are ALREADY KNOWN (logged on earlier drives / earlier in this
  * drive): "Pothole in 100 metres" when the vehicle is heading towards one - before the camera
  * can see it.
+ *
+ * Only potholes from live drives are used, never ones found in Video Test or the PC test stream.
  *
  * Rules (checked on every GPS fix during a trip):
  *  - vehicle moving (> 7 km/h) with a known heading,
@@ -68,11 +71,14 @@ object AdvanceWarnings {
 
     /** New pothole logged during this drive: known from now on (warned about on the next pass). */
     fun onLogged(e: PotholeEvent) {
-        if (e.lat == null || e.lon == null) return
+        if (!CaptureSource.isLiveDrive(e.captureSource) || e.lat == null || e.lon == null) return
         synchronized(this) {
             if (known.none { it.id == e.reportId }) known += Known(e.reportId, e.lat, e.lon, e.bearingDeg, e.firstSeenMs)
         }
     }
+
+    /** For tests: whether this pothole can give a warning. */
+    internal fun isKnown(reportId: String): Boolean = synchronized(this) { known.any { it.id == reportId } }
 
     private fun onFix(loc: Location) {
         val ctx = appContext ?: return

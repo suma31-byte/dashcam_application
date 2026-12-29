@@ -4,3 +4,5 @@
 local.properties
 *.jks
 *.keystore
+# Retired/alternate .tflite model variants, kept for reference outside the shipped app.
+models_archive/

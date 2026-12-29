@@ -1,10 +1,12 @@
 package com.boat.dashcamcompanion.vision
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.Log
+import com.boat.dashcamcompanion.BuildConfig
 import com.boat.dashcamcompanion.detect.PotholeJson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -12,6 +14,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
@@ -57,23 +60,50 @@ object VisionVerifier {
 
     // ---------------------------------------------------------------- settings
 
+    /** The office test server is a debug-only default: a release build ships no internal address. */
+    internal fun defaultServer(debug: Boolean): String = if (debug) "http://192.168.20.186:11434" else ""
+
     fun serverUrl(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("server", "http://192.168.20.186:11434")!!
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("server", defaultServer(BuildConfig.DEBUG))!!
 
     fun model(context: Context): String =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("model", "qwen2.5vl:7b")!!
 
     // ---- provider: "gemini" (Google cloud API, needs internet) or "ollama" (own PC/server)
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    fun provider(context: Context): String = prefs(context).getString("provider", "gemini")!!
+
+    /** In release builds Gemini is the only provider, even if "ollama" was saved earlier (e.g. on a debug build). */
+    internal fun providerFor(saved: String, debug: Boolean): String = if (debug) saved else "gemini"
+    fun provider(context: Context): String = providerFor(prefs(context).getString("provider", "gemini")!!, BuildConfig.DEBUG)
     fun geminiKey(context: Context): String = prefs(context).getString("gemini_key", "")!!
     fun geminiModel(context: Context): String = prefs(context).getString("gemini_model", "gemini-3.7-flash")!!
-    /** Check every new pothole automatically as soon as it is logged (when there is internet). */
-    fun autoVerify(context: Context): Boolean = prefs(context).getBoolean("auto", true)
+    /**
+     * Upload every new pothole photo to Google automatically. OFF until the user switches it on;
+     * entering a key is not enough. Stored under its own name because earlier versions saved
+     * "auto" = true together with the key, without the user choosing it.
+     */
+    fun geminiAutoUpload(context: Context): Boolean = prefs(context).getBoolean(GEMINI_AUTO, false)
+    private const val GEMINI_AUTO = "gemini_auto_upload"
+
+    /**
+     * One-time consent: true once the user has tapped "Allow" on the dialog warning that pothole
+     * photos (which may show number plates or people) go to Google Gemini. Shown before auto-check
+     * can be switched on or a Gemini key saved; never asked again afterwards.
+     */
+    private const val GEMINI_CONSENT = "gemini_consent_given"
+    internal fun hasConsent(p: SharedPreferences): Boolean = p.getBoolean(GEMINI_CONSENT, false)
+    fun hasGeminiConsent(context: Context): Boolean = hasConsent(prefs(context))
+    fun setGeminiConsent(context: Context, granted: Boolean) = prefs(context).edit().putBoolean(GEMINI_CONSENT, granted).apply()
+
+    /** Whether a newly logged pothole is checked without the user asking for it. */
+    internal fun autoCheckEnabled(p: SharedPreferences): Boolean =
+        if (p.getString("provider", "gemini") == "gemini")
+            p.getBoolean(GEMINI_AUTO, false) && !p.getString("gemini_key", "").isNullOrBlank()
+        else p.getBoolean("auto", true)          // own Ollama server: photos stay on our network
 
     fun saveGeminiSettings(context: Context, key: String, model: String, auto: Boolean) {
         prefs(context).edit().putString("gemini_key", key.trim()).putString("gemini_model", model.trim())
-            .putBoolean("auto", auto).apply()
+            .putBoolean(GEMINI_AUTO, auto).apply()
     }
 
     fun setProvider(context: Context, provider: String) = prefs(context).edit().putString("provider", provider).apply()
@@ -100,8 +130,11 @@ object VisionVerifier {
 
     // ---------------------------------------------------------------- Google Gemini (cloud)
 
+    /** Privacy: Gemini only ever gets the cropped road strip, never the whole camera frame. */
+    internal fun geminiPhoto(saved: PotholeJson.Saved): File? = saved.strip
+
     private suspend fun verifyGemini(context: Context, saved: PotholeJson.Saved): PotholeJson.VisionResult = withContext(Dispatchers.IO) {
-        val photo = saved.frame ?: saved.strip ?: error("no photo saved for this pothole")
+        val photo = geminiPhoto(saved) ?: error("no photo saved for this pothole")
         val key = geminiKey(context).ifBlank { error("no Gemini API key set (Potholes found → Settings)") }
         val model = geminiModel(context)
         val requestId = UUID.randomUUID().toString()
@@ -162,15 +195,15 @@ object VisionVerifier {
         error(lastError.ifBlank { "Gemini did not answer" })
     }
 
-    /** Checks a newly logged pothole in the background (if a provider is set up and auto is on). */
+    /** Checks a newly logged pothole in the background (only if [autoCheckEnabled]). */
     fun verifyInBackground(context: Context, saved: PotholeJson.Saved) {
         val app = context.applicationContext
-        if (!autoVerify(app) || !isConfigured(app)) return
+        if (!autoCheckEnabled(prefs(app)) || !isConfigured(app)) return
         backgroundScope.launch {
             try {
                 verify(app, saved)
             } catch (e: Exception) {
-                Log.w(TAG, "background check of ${saved.event.reportId} failed (kept for later): ${e.message}")
+                Log.w(TAG, "background check of ${saved.event.reportId} failed (kept for later): ${com.boat.dashcamcompanion.net.LogRedact.text(e.message)}")
             }
         }
     }
