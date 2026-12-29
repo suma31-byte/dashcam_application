@@ -172,7 +172,7 @@ Only confirmed boxes are drawn on screen (red).
 | Alert limit | 0.50 |
 | Instant / high-speed limit | 0.65 / 0.55 |
 | Confirmation | 2 of 3 |
-| Road area checked | bottom strip of the frame, from row 600 down to row 1080 of a 1080-row frame (tested by `RoadBandTest`) |
+| Road area checked | bottom 44% of the frame (rows 600–1080 of a 1080-row frame; the same fraction is used for any frame size, `RoadBand.TOP_FRACTION`, tested by `RoadBandTest`) |
 | Check interval (minimum) | 250 ms |
 
 Each new or fine-tuned model needs its own alert limit, taken from its F1-confidence curve.
@@ -189,11 +189,13 @@ Each new or fine-tuned model needs its own alert limit, taken from its F1-confid
   (`isSamePothole`); after that gap it is logged as a new pothole.
 - **Across drives:** `KnownPotholes` treats a new pothole as the same one if it is within 12 m
   with a known direction of travel (less than 45° apart), otherwise within 5 m. A repeat sighting
-  updates the record ("seen on N drives").
+  updates the record ("seen on N drives"). Matching is currently a linear scan over the known-pothole
+  set, with no observed ceiling yet.
 - **Advance warning:** `AdvanceWarnings` speaks a warning when a known pothole is up to 150 m
   ahead, within 25° of the direction of travel, and was logged in the same direction; once per
   approach. A pothole logged more than 2 minutes earlier in the same drive also counts as known.
 - **Storage:** per drive, `potholes.json`, a CSV and a photo per pothole, in the app's storage.
+  Not yet bounded (no retention or size cap); deferred until usage data shows it's needed.
 
 Limitations: a pothole confirmed once is used for warnings (no expiry or "not a pothole"
 feedback yet). Only potholes from live dashcam drives are used for advance warnings and repeat
@@ -217,7 +219,7 @@ Detection rate = found / real potholes (recall). Alert accuracy = found / (found
 About 39 % (4 in 10) of alerts were false, so warnings from a single sighting are an open risk; see
 section 8.
 
-**Alternatives tried (informal exploration, not a decision record — no figures were kept for any of
+**Informal experiment notes (non-normative, not a decision record — no figures were kept for any of
 these):**
 - INT8 vs FP32
 - input size 800
